@@ -10,11 +10,11 @@
 - 固定摘要的 companion Worker 镜像清单
 - companion Worker 安装、更新和回滚脚本
 
-插件要求 Codex Proxy RS `>=3.18.1, <4.0.0`。插件进程只接受本机 HTTP Worker 地址，并通过 RS 管理会话转发请求；Worker 继续使用现有 AES-256-GCM 加密凭据目录和密钥挂载。
+插件要求 Codex Proxy RS `>=3.58.0, <4.0.0`，使用进程协议 `7` 和管理能力 `2`。插件进程只接受本机或专用容器 HTTP Worker 地址，并通过 RS 管理会话转发请求；Worker 继续使用现有 AES-256-GCM 加密凭据目录和密钥挂载。
 
 ## 本地检查
 
-环境需要 Rust 1.97、Node.js 24 和 pnpm。执行：
+环境需要 Rust 1.99.1、Node.js 24 和 pnpm。执行：
 
 ```bash
 pnpm --dir frontend install --frozen-lockfile
@@ -23,16 +23,16 @@ pnpm --dir frontend run lint
 pnpm --dir frontend run build
 npm --prefix worker ci --ignore-scripts --no-audit --no-fund
 npm --prefix worker test
-cargo +1.97.0 fmt --manifest-path backend/Cargo.toml -- --check
-cargo +1.97.0 clippy --manifest-path backend/Cargo.toml --all-targets --all-features --locked -- -D warnings
-cargo +1.97.0 test --manifest-path backend/Cargo.toml --locked
+cargo +1.99.1 fmt --manifest-path backend/Cargo.toml -- --check
+cargo +1.99.1 clippy --manifest-path backend/Cargo.toml --all-targets --all-features --locked -- -D warnings
+cargo +1.99.1 test --manifest-path backend/Cargo.toml --locked
 ```
 
-打包前安装与 RS v3.18.1 相同提交的 CLI：
+打包前安装与 RS v3.58.0 相同提交的 CLI：
 
 ```bash
-cargo +1.97.0 install --locked --git https://github.com/zyycn/codex-proxy-rs.git \
-  --rev 70d1557b55aed871d66dee5db82c2254990d06a6 \
+cargo +1.99.1 install --locked --git https://github.com/zyycn/codex-proxy-rs.git \
+  --rev 91d3b8cad88683aeaee161d6df455b03be48d0cd \
   codex-proxy-plugin-cli --root .tools
 PLUGIN_CLI="$PWD/.tools/bin/cpr-plugin" bash scripts/package.sh
 ```

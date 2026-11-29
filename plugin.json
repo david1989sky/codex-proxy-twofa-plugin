@@ -3,17 +3,17 @@
   "name": "codex-proxy-twofa",
   "displayName": "批量 2FA 授权",
   "publisher": "david1989sky",
-  "version": "0.1.13",
+  "version": "0.1.14",
   "description": "Codex Proxy RS 批量 2FA 导入与自动授权 companion 插件",
   "license": "Apache-2.0",
   "author": "david1989sky",
   "engines": {
-    "codex-proxy-rs": ">=3.18.1, <4.0.0"
+    "codex-proxy-rs": ">=3.58.0, <4.0.0"
   },
   "main": "bin/plugin",
   "runtime": "trustedProcess",
   "contributes": {
-    "management": {}
+    "management": { "version": 2 }
   },
   "configurationSchema": {
     "type": "object",
