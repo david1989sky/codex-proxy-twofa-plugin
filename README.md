@@ -58,3 +58,7 @@ PLUGIN_CLI="$PWD/.tools/bin/cpr-plugin" bash scripts/package.sh
 插件安装代表信任插件进程。RS 插件机制不提供操作系统级沙箱；插件不会读取 PostgreSQL，也不会把密码、TOTP、密钥或真实截图提交到 GitHub。
 
 详细更新、备份和回滚步骤见 [docs/install.md](docs/install.md)，迁移语义见 [docs/migration.md](docs/migration.md)。
+
+## 可选宿主功能
+
+RS 系统设置中的全局多代理指令属于独立宿主定制，默认关闭，可自定义子代理模型和并行建议上限。准确的 3.59.0 源码补丁及定制版本升级边界见 [host-integration/README.md](host-integration/README.md)；2FA 插件和 Worker 的更新不依赖该补丁。

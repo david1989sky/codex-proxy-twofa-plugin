@@ -1,0 +1,1000 @@
+diff --git a/backend/crates/gateway-admin/src/use_case/settings.rs b/backend/crates/gateway-admin/src/use_case/settings.rs
+index 4cc9d5c..f2cab44 100644
+--- a/backend/crates/gateway-admin/src/use_case/settings.rs
++++ b/backend/crates/gateway-admin/src/use_case/settings.rs
+@@ -144,6 +144,12 @@ fn validate_settings(command: &ReplaceRuntimeSettings) -> Result<(), AdminError>
+         "openai_request_settings.request_country" => {
+             AdminError::invalid("请求国家必须是两位大写 ASCII 字母")
+         }
++        "openai_request_settings.multi_agent.model" => {
++            AdminError::invalid("子代理模型 ID 必须为 1～256 字节，不含空白或控制字符")
++        }
++        "openai_request_settings.multi_agent.max_parallel_agents" => {
++            AdminError::invalid("子代理并行建议上限必须为 1～100 的整数")
++        }
+         _ => AdminError::invalid("运行时设置不满足约束"),
+     })
+ }
+diff --git a/backend/crates/gateway-admin/tests/use_case/service_contract.rs b/backend/crates/gateway-admin/tests/use_case/service_contract.rs
+index c48613f..24936f0 100644
+--- a/backend/crates/gateway-admin/tests/use_case/service_contract.rs
++++ b/backend/crates/gateway-admin/tests/use_case/service_contract.rs
+@@ -255,7 +255,11 @@ fn sdk_settings_contract_matches_host_declarations() {
+         ),
+         (
+             "../gateway-core/src/settings/openai.rs",
+-            &["OpenAiRequestSettings", "OpenAiRequestCountry"][..],
++            &[
++                "OpenAiRequestSettings",
++                "OpenAiMultiAgentSettings",
++                "OpenAiRequestCountry",
++            ][..],
+         ),
+         (
+             "../gateway-core/src/settings/privacy.rs",
+@@ -364,6 +368,15 @@ fn sdk_settings_contract_matches_host_declarations() {
+                     _ => name,
+                 },
+             ));
++            if *name == "OpenAiMultiAgentSettings" {
++                // serde(default) 使用宿主同一份默认值，避免 SDK 兼容读取时静默改变建议参数
++                let defaults = items.iter().find(|item| {
++                    matches!(item, Item::Impl(item)
++                        if item.trait_.as_ref().is_some_and(|(path, _)| path.is_ident("Default"))
++                            && matches!(item.self_ty.as_ref(), Type::Path(path) if path.path.is_ident(name)))
++                }).expect("multi-agent defaults");
++                types.push(defaults.clone());
++            }
+         }
+     }
+ 
+diff --git a/backend/crates/gateway-api/src/admin/settings.rs b/backend/crates/gateway-api/src/admin/settings.rs
+index 0a00917..c12bfd8 100644
+--- a/backend/crates/gateway-api/src/admin/settings.rs
++++ b/backend/crates/gateway-api/src/admin/settings.rs
+@@ -592,6 +592,12 @@ fn map_wire_error(error: WireValidationError) -> AdminError {
+         "openaiRequestSettings.requestCountry" => {
+             "自定义请求国家必须是两位大写 ASCII 字母".to_owned()
+         }
++        "openaiRequestSettings.multiAgent.model" => {
++            "子代理模型 ID 必须为 1～256 字节，不含空白或控制字符".to_owned()
++        }
++        "openaiRequestSettings.multiAgent.maxParallelAgents" => {
++            "子代理并行建议上限必须为 1～100 的整数".to_owned()
++        }
+         "requestLocation" => "请求位置的国家代码、地区或城市不合法".to_owned(),
+         "providerRequestProfiles" => "服务商客户端身份配置无效".to_owned(),
+         "minCodexDesktopVersion" => "Codex Desktop 最低版本格式不合法".to_owned(),
+@@ -830,6 +836,10 @@ fn settings_validation_error(field: &'static str) -> WireValidationError {
+         "openai_websocket_pool.idle_timeout_ms" => "openaiWebsocketPool.idleTimeoutMs",
+         "openai_request_settings.request_country" => "openaiRequestSettings.requestCountry",
+         "openai_request_settings.residency" => "openaiRequestSettings.residency",
++        "openai_request_settings.multi_agent.model" => "openaiRequestSettings.multiAgent.model",
++        "openai_request_settings.multi_agent.max_parallel_agents" => {
++            "openaiRequestSettings.multiAgent.maxParallelAgents"
++        }
+         "openai_request_settings.account_routing_override" => {
+             "openaiRequestSettings.accountRoutingOverride"
+         }
+diff --git a/backend/crates/gateway-api/tests/admin/settings.rs b/backend/crates/gateway-api/tests/admin/settings.rs
+index 9e5cfc5..6b8ef89 100644
+--- a/backend/crates/gateway-api/tests/admin/settings.rs
++++ b/backend/crates/gateway-api/tests/admin/settings.rs
+@@ -76,7 +76,7 @@ fn update_body() -> Value {
+     json!({
+         "configRevision": 7,
+         "openaiWebsocketPool": {"maxAgeMs":3300000,"maxConnecting":8,"fastPathBudgetMs":800,"idleTimeoutMs":300000,"streamIdleTimeoutMs":300000},
+-        "openaiRequestSettings": {"requestCountry": {"mode":"follow_location"}, "oauthGuardianReviewModel":true,"residency": null, "accountRoutingOverride": null},
++        "openaiRequestSettings": {"requestCountry": {"mode":"follow_location"}, "oauthGuardianReviewModel":true,"residency": null, "accountRoutingOverride": null,"multiAgent":{"enabled":false,"model":"gpt-6-astra","maxParallelAgents":30}},
+         "codexPrivacyPolicy": {"enabled":false,"onError":"skip_rule","rules":[]},
+         "requestLocationEnabled": false,
+         "requestLocation": {"country":"US", "region":"Ohio", "city":"Piketon", "timezone":"America/New_York"},
+@@ -1600,7 +1600,7 @@ async fn runtime_settings_reject_incomplete_and_stale_replacements() {
+     );
+     assert_eq!(
+         changed["openaiRequestSettings"],
+-        json!({"requestCountry":{"mode":"passthrough"},"oauthGuardianReviewModel":true,"residency":null,"accountRoutingOverride":null})
++        json!({"requestCountry":{"mode":"passthrough"},"oauthGuardianReviewModel":true,"residency":null,"accountRoutingOverride":null,"multiAgent":{"enabled":false,"model":"gpt-6-astra","maxParallelAgents":30}})
+     );
+     assert_eq!(
+         changed["openaiRequestSettings"]["requestCountry"],
+@@ -1634,6 +1634,43 @@ fn openai_request_settings_validate_modes_and_country_codes() {
+     }
+ }
+ 
++#[test]
++fn multi_agent_settings_validate_model_and_parallel_limit() {
++    for (model, limit, expected_field) in [
++        ("custom-child-model", 1, None),
++        ("gpt-6-astra", 100, None),
++        (
++            "gpt-6-astra",
++            0,
++            Some("openaiRequestSettings.multiAgent.maxParallelAgents"),
++        ),
++        (
++            "gpt-6-astra",
++            101,
++            Some("openaiRequestSettings.multiAgent.maxParallelAgents"),
++        ),
++        ("", 30, Some("openaiRequestSettings.multiAgent.model")),
++        (
++            "model\ntext",
++            30,
++            Some("openaiRequestSettings.multiAgent.model"),
++        ),
++    ] {
++        let mut body = update_body();
++        body["openaiRequestSettings"]["multiAgent"] = json!({
++            "enabled": true, "model": model, "maxParallelAgents": limit
++        });
++        let request: UpdateRuntimeSettingsRequest = serde_json::from_value(body).unwrap();
++        assert_eq!(
++            request
++                .validate()
++                .err()
++                .map(|error| error.field().to_owned()),
++            expected_field.map(str::to_owned)
++        );
++    }
++}
++
+ #[tokio::test]
+ async fn guardian_reservation_round_trips_and_rejects_invalid_values() {
+     let fixture = AdminTestFixture::new().await;
+diff --git a/backend/crates/gateway-core/src/settings/mod.rs b/backend/crates/gateway-core/src/settings/mod.rs
+index f3b63f6..f13dc5d 100644
+--- a/backend/crates/gateway-core/src/settings/mod.rs
++++ b/backend/crates/gateway-core/src/settings/mod.rs
+@@ -7,7 +7,7 @@ pub mod prompt_rewrite;
+ pub mod request_profiles;
+ mod values;
+ mod websocket;
+-pub use openai::{OpenAiRequestCountry, OpenAiRequestSettings};
++pub use openai::{OpenAiMultiAgentSettings, OpenAiRequestCountry, OpenAiRequestSettings};
+ pub use values::{
+     SettingsValues, client_min_versions, response_body_limit, validate_request_limits,
+ };
+diff --git a/backend/crates/gateway-core/src/settings/openai.rs b/backend/crates/gateway-core/src/settings/openai.rs
+index 59a93f0..9d455ec 100644
+--- a/backend/crates/gateway-core/src/settings/openai.rs
++++ b/backend/crates/gateway-core/src/settings/openai.rs
+@@ -1,4 +1,4 @@
+-//! OpenAI 请求的国家、路由头与 OAuth 审核模型设置
++//! OpenAI 请求的国家、路由头、审核模型与多代理提示设置
+ 
+ /// OpenAI 请求策略与覆盖值，独立于客户端身份和并发调度
+ #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+@@ -8,10 +8,13 @@ pub struct OpenAiRequestSettings {
+     pub oauth_guardian_review_model: bool,
+     pub residency: Option<String>,
+     pub account_routing_override: Option<String>,
++    #[serde(default)]
++    pub multi_agent: OpenAiMultiAgentSettings,
+ }
+ 
+ impl OpenAiRequestSettings {
+     pub fn validate(&self) -> Result<(), &'static str> {
++        self.multi_agent.validate()?;
+         self.request_country
+             .validate()
+             .map_err(|_| "openai_request_settings.request_country")?;
+@@ -42,10 +45,48 @@ impl Default for OpenAiRequestSettings {
+             oauth_guardian_review_model: true,
+             residency: Some("us".to_owned()),
+             account_routing_override: None,
++            multi_agent: Default::default(),
+         }
+     }
+ }
+ 
++/// 向支持多代理工具的客户端提供执行建议，不改变网关或客户端的调度上限
++#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
++#[serde(rename_all = "camelCase", deny_unknown_fields)]
++pub struct OpenAiMultiAgentSettings {
++    pub enabled: bool,
++    pub model: String,
++    pub max_parallel_agents: u32,
++}
++
++impl Default for OpenAiMultiAgentSettings {
++    fn default() -> Self {
++        Self {
++            enabled: false,
++            model: "gpt-6-astra".to_owned(),
++            max_parallel_agents: 30,
++        }
++    }
++}
++
++impl OpenAiMultiAgentSettings {
++    pub fn validate(&self) -> Result<(), &'static str> {
++        if self.model.is_empty()
++            || self.model.len() > 256
++            || self
++                .model
++                .chars()
++                .any(|character| character.is_control() || character.is_whitespace())
++        {
++            return Err("openai_request_settings.multi_agent.model");
++        }
++        if !(1..=100).contains(&self.max_parallel_agents) {
++            return Err("openai_request_settings.multi_agent.max_parallel_agents");
++        }
++        Ok(())
++    }
++}
++
+ /// 独立选择 OpenAI 请求的国家字段，仅自定义模式需要国家代码
+ #[derive(Debug, Clone, serde::Deserialize, serde::Serialize, PartialEq, Eq)]
+ #[serde(tag = "mode", rename_all = "snake_case", deny_unknown_fields)]
+diff --git a/backend/crates/gateway-core/tests/settings/mod.rs b/backend/crates/gateway-core/tests/settings/mod.rs
+index f93d8e4..b468bce 100644
+--- a/backend/crates/gateway-core/tests/settings/mod.rs
++++ b/backend/crates/gateway-core/tests/settings/mod.rs
+@@ -1,3 +1,4 @@
+ //! 运行设置的行为测试
+ 
++mod openai;
+ mod prompt_rewrite;
+diff --git a/backend/crates/gateway-core/tests/settings/openai.rs b/backend/crates/gateway-core/tests/settings/openai.rs
+new file mode 100644
+index 0000000..5242879
+--- /dev/null
++++ b/backend/crates/gateway-core/tests/settings/openai.rs
+@@ -0,0 +1,44 @@
++//! OpenAI 多代理提示设置的默认值、兼容读取与输入约束
++
++use gateway_core::settings::OpenAiRequestSettings;
++use serde_json::json;
++
++#[test]
++fn missing_multi_agent_settings_should_default_to_disabled() {
++    let settings: OpenAiRequestSettings = serde_json::from_value(json!({
++        "requestCountry": {"mode": "follow_location"},
++        "oauthGuardianReviewModel": true,
++        "residency": "us",
++        "accountRoutingOverride": null
++    }))
++    .unwrap();
++    assert_eq!(
++        serde_json::to_value(settings).unwrap()["multiAgent"],
++        json!({"enabled": false, "model": "gpt-6-astra", "maxParallelAgents": 30})
++    );
++}
++
++#[test]
++fn multi_agent_settings_should_validate_model_and_parallel_limit() {
++    for (model, limit, valid) in [
++        ("gpt-6-astra", 30, true),
++        ("custom/model-v1", 100, true),
++        ("gpt-6-astra", 1, true),
++        ("gpt-6-astra", 0, false),
++        ("gpt-6-astra", 101, false),
++        ("", 30, false),
++        (" ", 30, false),
++        ("model\ninstructions", 30, false),
++    ] {
++        let mut settings = serde_json::to_value(OpenAiRequestSettings::default()).unwrap();
++        settings["multiAgent"] = json!({
++            "enabled": true, "model": model, "maxParallelAgents": limit
++        });
++        let settings: OpenAiRequestSettings = serde_json::from_value(settings).unwrap();
++        assert_eq!(
++            settings.validate().is_ok(),
++            valid,
++            "model={model:?}, limit={limit}"
++        );
++    }
++}
+diff --git a/backend/crates/gateway-plugin/sdk/src/call/services/settings.rs b/backend/crates/gateway-plugin/sdk/src/call/services/settings.rs
+index ab4571b..2614400 100644
+--- a/backend/crates/gateway-plugin/sdk/src/call/services/settings.rs
++++ b/backend/crates/gateway-plugin/sdk/src/call/services/settings.rs
+@@ -100,6 +100,24 @@ pub struct OpenAiRequestSettings {
+     pub oauth_guardian_review_model: bool,
+     pub residency: Option<String>,
+     pub account_routing_override: Option<String>,
++    #[serde(default)]
++    pub multi_agent: OpenAiMultiAgentSettings,
++}
++#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
++#[serde(rename_all = "camelCase", deny_unknown_fields)]
++pub struct OpenAiMultiAgentSettings {
++    pub enabled: bool,
++    pub model: String,
++    pub max_parallel_agents: u32,
++}
++impl Default for OpenAiMultiAgentSettings {
++    fn default() -> Self {
++        Self {
++            enabled: false,
++            model: "gpt-6-astra".to_owned(),
++            max_parallel_agents: 30,
++        }
++    }
+ }
+ #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+ #[serde(tag = "mode", rename_all = "snake_case", deny_unknown_fields)]
+diff --git a/backend/crates/gateway-plugin/sdk/tests/call/mod.rs b/backend/crates/gateway-plugin/sdk/tests/call/mod.rs
+index dd3d14c..c3a471a 100644
+--- a/backend/crates/gateway-plugin/sdk/tests/call/mod.rs
++++ b/backend/crates/gateway-plugin/sdk/tests/call/mod.rs
+@@ -9,4 +9,5 @@ mod management;
+ mod middleware;
+ mod observation;
+ mod policy;
++mod services;
+ mod upstream_adapter;
+diff --git a/backend/crates/gateway-plugin/sdk/tests/call/services/mod.rs b/backend/crates/gateway-plugin/sdk/tests/call/services/mod.rs
+new file mode 100644
+index 0000000..26cb636
+--- /dev/null
++++ b/backend/crates/gateway-plugin/sdk/tests/call/services/mod.rs
+@@ -0,0 +1,3 @@
++//! 公开服务的请求与响应合同测试
++
++mod settings;
+diff --git a/backend/crates/gateway-plugin/sdk/tests/call/services/settings.rs b/backend/crates/gateway-plugin/sdk/tests/call/services/settings.rs
+new file mode 100644
+index 0000000..2972e16
+--- /dev/null
++++ b/backend/crates/gateway-plugin/sdk/tests/call/services/settings.rs
+@@ -0,0 +1,34 @@
++//! OpenAI 多代理设置的 SDK 读取兼容与自定义值保留
++
++use gateway_plugin_sdk::call::services::settings::OpenAiRequestSettings;
++use serde_json::json;
++
++#[test]
++fn missing_multi_agent_settings_should_use_host_defaults() {
++    let settings: OpenAiRequestSettings = serde_json::from_value(json!({
++        "requestCountry":{"mode":"follow_location"},
++        "oauthGuardianReviewModel":true,
++        "residency":"us",
++        "accountRoutingOverride":null
++    }))
++    .unwrap();
++    assert_eq!(
++        serde_json::to_value(settings).unwrap()["multiAgent"],
++        json!({
++            "enabled":false,"model":"gpt-6-astra","maxParallelAgents":30
++        })
++    );
++}
++
++#[test]
++fn explicit_multi_agent_settings_should_round_trip_without_replacing_custom_values() {
++    let value = json!({
++        "requestCountry":{"mode":"passthrough"},
++        "oauthGuardianReviewModel":false,
++        "residency":null,
++        "accountRoutingOverride":null,
++        "multiAgent":{"enabled":true,"model":"custom-child-model","maxParallelAgents":17}
++    });
++    let settings: OpenAiRequestSettings = serde_json::from_value(value.clone()).unwrap();
++    assert_eq!(serde_json::to_value(settings).unwrap(), value);
++}
+diff --git a/backend/crates/gateway-store/tests/postgres/runtime_settings.rs b/backend/crates/gateway-store/tests/postgres/runtime_settings.rs
+index 81ee624..c3d954b 100644
+--- a/backend/crates/gateway-store/tests/postgres/runtime_settings.rs
++++ b/backend/crates/gateway-store/tests/postgres/runtime_settings.rs
+@@ -652,6 +652,11 @@ async fn openai_request_settings_round_trip_into_snapshot() {
+             oauth_guardian_review_model: enabled,
+             residency: enabled.then(|| "us".to_owned()),
+             account_routing_override: enabled.then(|| "us_cr".to_owned()),
++            multi_agent: gateway_core::settings::OpenAiMultiAgentSettings {
++                enabled,
++                model: "custom-child-model".to_owned(),
++                max_parallel_agents: 17,
++            },
+         };
+         update.values.openai_request_settings = headers.clone();
+         repository.update_runtime_settings(update).await.unwrap();
+diff --git a/backend/crates/providers/openai/src/provider/mod.rs b/backend/crates/providers/openai/src/provider/mod.rs
+index 50c9b2f..639f305 100644
+--- a/backend/crates/providers/openai/src/provider/mod.rs
++++ b/backend/crates/providers/openai/src/provider/mod.rs
+@@ -1178,6 +1178,19 @@ impl CodexProvider {
+             );
+         }
+         align_structured_location_fields(upstream_request.body_mut(), location);
++        if upstream_request.generate()
++            && guardian_role.is_none()
++            && codex_guardian_role(
++                generate.protocol_payload().body(),
++                generate.protocol_payload().context(),
++            )
++            .is_none()
++        {
++            crate::transport::request::append_multi_agent_guidance(
++                upstream_request.body_mut(),
++                &context.openai_request_settings().multi_agent,
++            );
++        }
+         let requirement = transport_requirement(&upstream_request);
+         let http_only = lease.transport() == crate::credential::ResponsesTransport::Http;
+         if http_only && requirement.requires_websocket() {
+diff --git a/backend/crates/providers/openai/src/transport/request.rs b/backend/crates/providers/openai/src/transport/request.rs
+index a6e36ae..956d526 100644
+--- a/backend/crates/providers/openai/src/transport/request.rs
++++ b/backend/crates/providers/openai/src/transport/request.rs
+@@ -158,6 +158,43 @@ pub(crate) fn apply_codex_request_country(
+     }
+ }
+ 
++pub(crate) fn append_multi_agent_guidance(
++    body: &mut Map<String, Value>,
++    settings: &gateway_core::settings::OpenAiMultiAgentSettings,
++) {
++    if !settings.enabled {
++        return;
++    }
++    let guidance = json!({
++        "type": "message",
++        "role": "developer",
++        "content": [{
++            "type": "input_text",
++            "text": format!(
++                "When multi-agent tools are available, delegate independent subtasks in parallel when useful. \
++                 Request the child-agent model {} when the client supports model selection, \
++                 and keep at most {} child agents running concurrently per session. \
++                 This is guidance only: the local client controls available tools, supported models and actual concurrency. \
++                 Respect the user's instructions and lower client limits, keep the main session model unchanged, \
++                 and review child-agent results before completing the task.",
++                settings.model, settings.max_parallel_agents,
++            )
++        }]
++    });
++    // 独立 developer 消息保留原 instructions 的值与类型，也保留所有用户消息
++    match body.get_mut("input") {
++        Some(Value::Array(input)) => input.push(guidance),
++        Some(input @ Value::String(_)) => {
++            let text = std::mem::take(input);
++            *input = json!([
++                {"type": "message", "role": "user", "content": [{"type":"input_text", "text": text}]},
++                guidance
++            ]);
++        }
++        _ => {}
++    }
++}
++
+ pub(crate) fn align_structured_location_fields(
+     body: &mut Map<String, Value>,
+     location: Option<&CodexRequestLocation>,
+diff --git a/backend/crates/providers/openai/tests/provider/contract/mod.rs b/backend/crates/providers/openai/tests/provider/contract/mod.rs
+index 271ce22..f269d51 100644
+--- a/backend/crates/providers/openai/tests/provider/contract/mod.rs
++++ b/backend/crates/providers/openai/tests/provider/contract/mod.rs
+@@ -947,6 +947,28 @@ async fn capture_downstream_with_country(
+     lite: bool,
+     location: Option<gateway_core::account::RequestLocation>,
+     country: OpenAiRequestCountry,
++) -> Value {
++    capture_downstream_with_settings(
++        original,
++        api_key,
++        websocket,
++        lite,
++        location,
++        gateway_core::settings::OpenAiRequestSettings {
++            request_country: country,
++            ..Default::default()
++        },
++    )
++    .await
++}
++
++async fn capture_downstream_with_settings(
++    original: Value,
++    api_key: bool,
++    websocket: bool,
++    lite: bool,
++    location: Option<gateway_core::account::RequestLocation>,
++    settings: gateway_core::settings::OpenAiRequestSettings,
+ ) -> Value {
+     let http = MockServer::start().await;
+     let (base_url, websocket_server) = if websocket {
+@@ -1013,12 +1035,12 @@ async fn capture_downstream_with_country(
+     let mut stream = provider
+         .execute(
+             planned_request("openai", operation),
+-            context_with_request_settings(
++            context_with_openai_settings(
+                 "req_replay_compatibility",
+                 "acct_provider_contract",
+                 location,
+                 None,
+-                country,
++                settings,
+             ),
+         )
+         .await
+@@ -1787,6 +1809,25 @@ fn context_with_request_settings(
+     location: Option<gateway_core::account::RequestLocation>,
+     profile: Option<OpaqueProviderData>,
+     country: OpenAiRequestCountry,
++) -> AttemptContext {
++    context_with_openai_settings(
++        request_id,
++        owner_account_id,
++        location,
++        profile,
++        gateway_core::settings::OpenAiRequestSettings {
++            request_country: country,
++            ..Default::default()
++        },
++    )
++}
++
++fn context_with_openai_settings(
++    request_id: &str,
++    owner_account_id: &str,
++    location: Option<gateway_core::account::RequestLocation>,
++    profile: Option<OpaqueProviderData>,
++    settings: gateway_core::settings::OpenAiRequestSettings,
+ ) -> AttemptContext {
+     let owner = ProviderAccountStateOwner::new(
+         ProviderKind::new("openai").expect("provider"),
+@@ -1798,10 +1839,7 @@ fn context_with_request_settings(
+             ClientApiKeyId::new("key_openai_contract").expect("client key id"),
+         )
+         .with_request_location(location)
+-        .with_openai_request_settings(gateway_core::settings::OpenAiRequestSettings {
+-            request_country: country,
+-            ..Default::default()
+-        })
++        .with_openai_request_settings(settings)
+         .with_request_profile(profile),
+         NonZeroU32::new(1).expect("attempt"),
+         SystemTime::now() + Duration::from_secs(30),
+diff --git a/backend/crates/providers/openai/tests/provider/contract/passthrough.rs b/backend/crates/providers/openai/tests/provider/contract/passthrough.rs
+index 87f905c..4c96799 100644
+--- a/backend/crates/providers/openai/tests/provider/contract/passthrough.rs
++++ b/backend/crates/providers/openai/tests/provider/contract/passthrough.rs
+@@ -2,6 +2,97 @@
+ 
+ use super::*;
+ 
++#[tokio::test]
++async fn multi_agent_guidance_preserves_instructions_and_input_across_transports() {
++    let mut settings =
++        serde_json::to_value(gateway_core::settings::OpenAiRequestSettings::default()).unwrap();
++    settings["multiAgent"] = json!({
++        "enabled": true, "model": "custom-child-model", "maxParallelAgents": 17
++    });
++    let settings: gateway_core::settings::OpenAiRequestSettings =
++        serde_json::from_value(settings).unwrap();
++    for instructions in [
++        json!("Keep the user's instructions"),
++        Value::Null,
++        json!([{"text":"opaque"}]),
++    ] {
++        for api_key in [false, true] {
++            for websocket in [false, true] {
++                let original = json!({
++                    "model": "gpt-5.4",
++                    "instructions": instructions,
++                    "input": [{"role":"user", "content":"Implement the requested task"}]
++                });
++                let sent = capture_downstream_with_settings(
++                    original.clone(),
++                    api_key,
++                    websocket,
++                    false,
++                    None,
++                    settings.clone(),
++                )
++                .await;
++                assert_eq!(sent.get("instructions"), original.get("instructions"));
++                assert_eq!(sent["input"][0], original["input"][0]);
++                let guidance = sent["input"][1]["content"][0]["text"].as_str().unwrap();
++                assert_eq!(sent["input"][1]["role"], "developer");
++                assert!(guidance.contains("custom-child-model"));
++                assert!(guidance.contains("17"));
++                assert!(guidance.contains("client"));
++                assert_eq!(sent["model"], "gpt-5.4");
++            }
++        }
++    }
++}
++
++#[tokio::test]
++async fn multi_agent_guidance_is_disabled_by_default() {
++    let original = json!({"model":"gpt-5.4", "instructions":"Keep", "input":[{"role":"user","content":[{"type":"input_text","text":"hello"}]}]});
++    let sent = capture_downstream_request(original.clone(), false, false, false).await;
++    assert_eq!(sent["instructions"], original["instructions"]);
++    assert_eq!(sent["input"], original["input"]);
++}
++
++#[tokio::test]
++async fn multi_agent_guidance_keeps_string_input_and_skips_client_internal_requests() {
++    let mut settings = gateway_core::settings::OpenAiRequestSettings::default();
++    settings.multi_agent.enabled = true;
++    for websocket in [false, true] {
++        let sent = capture_downstream_with_settings(
++            json!({"model":"gpt-5.4", "input":"hello"}),
++            false,
++            websocket,
++            false,
++            None,
++            settings.clone(),
++        )
++        .await;
++        assert_eq!(sent["input"][0]["content"][0]["text"], "hello");
++        assert_eq!(sent["input"].as_array().unwrap().len(), 2);
++        assert!(sent.get("instructions").is_none());
++    }
++    for mut original in [
++        json!({"model":"gpt-5.4", "generate":false, "store":true}),
++        json!({"model":"gpt-5.4", "client_metadata": {
++            "x-openai-subagent":"guardian",
++            "x-codex-turn-metadata": "{\"thread_source\":\"guardian_review\"}"
++        }}),
++    ] {
++        original["input"] =
++            json!([{"role":"user", "content":[{"type":"input_text", "text":"internal task"}]}]);
++        let sent = capture_downstream_with_settings(
++            original.clone(),
++            false,
++            true,
++            false,
++            None,
++            settings.clone(),
++        )
++        .await;
++        assert_eq!(sent["input"], original["input"]);
++    }
++}
++
+ #[tokio::test]
+ async fn websocket_body_fields_stay_in_the_body_when_using_http_upstream() {
+     let frame = r#"{"request_kind":"turn","tool_namespaces_info":{"workspace":{}}}"#;
+diff --git a/backend/migrations/.frozen-sha256 b/backend/migrations/.frozen-sha256
+index f20e188..80cf641 100644
+--- a/backend/migrations/.frozen-sha256
++++ b/backend/migrations/.frozen-sha256
+@@ -48,3 +48,4 @@ e115a71b80faa08be4cf4f8747eec01e7b855ad3d8aa9622ca70b57300847b54  0046_account_a
+ 709df48f4dd067332177fb8bee15c5e75d4666a0dc9c7a8e48f8480a01a99908  0048_openai_runtime_settings.sql
+ 44a24ba1bab7630881b4eeac66806231d3a7040dd72a99b0475e1a0f20cfc540  0049_client_key_validity_and_proxy_test_targets.sql
+ c62495a0aff26b149381370fe1eea656091ab8d9d7d55aee27be4f56d5885fd3  0050_prompt_rewrite_rules.sql
++8e39638c2b7d702729abe99cbdaadc0ccc3ad8ed306f74b59da5cf404bbbca5b  0052_openai_multi_agent_settings.sql
+diff --git a/backend/migrations/0052_openai_multi_agent_settings.sql b/backend/migrations/0052_openai_multi_agent_settings.sql
+new file mode 100644
+index 0000000..a6953e3
+--- /dev/null
++++ b/backend/migrations/0052_openai_multi_agent_settings.sql
+@@ -0,0 +1,36 @@
++-- 多代理仅为客户端执行建议，旧设置在升级后保持关闭
++alter table runtime_settings drop constraint runtime_settings_openai_request_settings_ck;
++
++update runtime_settings
++set openai_request_settings_json = openai_request_settings_json ||
++  '{"multiAgent":{"enabled":false,"model":"gpt-6-astra","maxParallelAgents":30}}'::jsonb;
++
++alter table runtime_settings
++  alter column openai_request_settings_json set default '{"requestCountry":{"mode":"follow_location"},"oauthGuardianReviewModel":true,"residency":"us","accountRoutingOverride":null,"multiAgent":{"enabled":false,"model":"gpt-6-astra","maxParallelAgents":30}}'::jsonb,
++  add constraint runtime_settings_openai_request_settings_ck check (
++    jsonb_typeof(openai_request_settings_json) = 'object'
++    and openai_request_settings_json ?& array['requestCountry', 'oauthGuardianReviewModel', 'residency', 'accountRoutingOverride', 'multiAgent']
++    and openai_request_settings_json - array['requestCountry', 'oauthGuardianReviewModel', 'residency', 'accountRoutingOverride', 'multiAgent'] = '{}'::jsonb
++    and jsonb_typeof(openai_request_settings_json->'oauthGuardianReviewModel') = 'boolean'
++    and jsonb_typeof(openai_request_settings_json->'residency') in ('null', 'string')
++    and jsonb_typeof(openai_request_settings_json->'accountRoutingOverride') in ('null', 'string')
++    and (
++      openai_request_settings_json->'requestCountry' in ('{"mode":"default"}', '{"mode":"passthrough"}', '{"mode":"follow_location"}')
++      or (
++        (openai_request_settings_json->'requestCountry') ?& array['mode', 'country']
++        and openai_request_settings_json->'requestCountry' = jsonb_build_object('mode', 'custom', 'country', openai_request_settings_json->'requestCountry'->>'country')
++        and (openai_request_settings_json->'requestCountry'->>'country') collate "C" ~ '^[A-Z]{2}$'
++        and jsonb_typeof(openai_request_settings_json->'requestCountry'->'country') = 'string'
++      )
++    )
++    and jsonb_typeof(openai_request_settings_json->'multiAgent') = 'object'
++    and (openai_request_settings_json->'multiAgent') ?& array['enabled', 'model', 'maxParallelAgents']
++    and (openai_request_settings_json->'multiAgent') - array['enabled', 'model', 'maxParallelAgents'] = '{}'::jsonb
++    and jsonb_typeof(openai_request_settings_json->'multiAgent'->'enabled') = 'boolean'
++    and jsonb_typeof(openai_request_settings_json->'multiAgent'->'model') = 'string'
++    and octet_length(openai_request_settings_json->'multiAgent'->>'model') between 1 and 256
++    and (openai_request_settings_json->'multiAgent'->>'model') collate "C" !~ '[[:space:][:cntrl:]]'
++    and jsonb_typeof(openai_request_settings_json->'multiAgent'->'maxParallelAgents') = 'number'
++    and (openai_request_settings_json->'multiAgent'->>'maxParallelAgents')::numeric between 1 and 100
++    and (openai_request_settings_json->'multiAgent'->>'maxParallelAgents')::numeric = trunc((openai_request_settings_json->'multiAgent'->>'maxParallelAgents')::numeric)
++  );
+diff --git a/docs/api.md b/docs/api.md
+index 8717c2b..c2dfee1 100644
+--- a/docs/api.md
++++ b/docs/api.md
+@@ -2401,19 +2401,22 @@ Antigravity 不应用这组国家、区域、城市和时区覆盖，原生请
+ 
+ ### OpenAI 请求设置
+ 
+-`openaiRequestSettings` 统一保存请求国家、OAuth 审核模型、数据驻留和账号路由。更新设置时必须提交完整对象；仅修改其他设置时，从当前设置读取并原样提交。默认值如下：
++`openaiRequestSettings` 统一保存请求国家、OAuth 审核模型、数据驻留、账号路由和多代理建议。更新设置时必须提交完整对象；仅修改其他设置时，从当前设置读取并原样提交。默认值如下：
+ 
+ ```json
+ {
+   "requestCountry": { "mode": "follow_location" },
+   "oauthGuardianReviewModel": true,
+   "residency": "us",
+-  "accountRoutingOverride": null
++  "accountRoutingOverride": null,
++  "multiAgent": { "enabled": false, "model": "gpt-6-astra", "maxParallelAgents": 30 }
+ }
+ ```
+ 
+ `oauthGuardianReviewModel` 控制 [OAuth 同步审核专用模型](#正文兼容)，必须为布尔值
+ 
++`multiAgent` 默认关闭，开启后在 OpenAI Responses 正常生成请求的 `input` 末尾追加一条 developer 多代理建议，保留原 `instructions` 及用户消息，HTTP 和 WebSocket 行为一致。`model` 为 1～256 字节、不含空白或控制字符的子代理模型 ID，不改变主请求的模型；`maxParallelAgents` 为 1～100 的整数，默认 30。建议仅在客户端提供多代理工具时适用，实际模型选择和并发仍由本地客户端控制，网关不创建子代理。Guardian、压缩和预热操作不追加该建议。旧配置省略 `multiAgent` 时使用默认值，保存后对新请求生效
++
+ `openaiRequestSettings.requestCountry` 仅控制发往 Codex OAuth 上游的 Responses 请求顶层字段 `request_country`。API Key 上游保留客户端原值，包括显式 `null`，客户端省略时也省略。保存后对新请求生效
+ 
+ | 管理端选项 | 设置值 | 发往上游的字段 |
+diff --git a/frontend/src/api/modules/settings/index.ts b/frontend/src/api/modules/settings/index.ts
+index f6eb187..20e44e4 100644
+--- a/frontend/src/api/modules/settings/index.ts
++++ b/frontend/src/api/modules/settings/index.ts
+@@ -52,6 +52,12 @@ export interface OpenAiWebSocketPoolSettings {
+   streamIdleTimeoutMs: number
+ }
+ 
++export interface OpenAiMultiAgentSettings {
++  enabled: boolean
++  model: string
++  maxParallelAgents: number
++}
++
+ export interface PromptRewriteRule {
+   name: string
+   providers: string[]
+@@ -89,6 +95,7 @@ export interface RuntimeSettings {
+     oauthGuardianReviewModel: boolean
+     residency: string | null
+     accountRoutingOverride: string | null
++    multiAgent: OpenAiMultiAgentSettings
+   }
+   requestLocationEnabled: boolean
+   requestLocation: RequestLocation
+diff --git a/frontend/src/i18n/locales/en/settings.json b/frontend/src/i18n/locales/en/settings.json
+index 0d16b34..f28948c 100644
+--- a/frontend/src/i18n/locales/en/settings.json
++++ b/frontend/src/i18n/locales/en/settings.json
+@@ -822,6 +822,17 @@
+       "accountRoutingOverrideHelp": "Defaults to blank, reference values are us and us_cr, sends the routing header as entered, clearing the field removes the header",
+       "description": "Configure parameters sent to the upstream provider"
+     },
++    "multiAgent": {
++      "title": "Global multi-agent instructions",
++      "enable": "Enable global multi-agent instructions",
++      "description": "Append multi-agent guidance to OpenAI Responses requests, disabled by default",
++      "model": "Child agent model",
++      "modelHelp": "Choose a catalog model or enter a custom model, the main session model stays unchanged",
++      "parallelLimit": "Suggested parallel child agents per session",
++      "parallelHelp": "Default 30, maximum 100, actual concurrency is controlled by the local client",
++      "invalidParallelLimit": "Enter an integer from 1 to 100",
++      "invalidModel": "Model ID must be 1–256 bytes without whitespace or control characters"
++    },
+     "websocketPool": {
+       "title": "Connection pool",
+       "description": "Manage upstream connection timing and reuse",
+diff --git a/frontend/src/i18n/locales/zh-Hans/settings.json b/frontend/src/i18n/locales/zh-Hans/settings.json
+index db02d4d..f41aaa5 100644
+--- a/frontend/src/i18n/locales/zh-Hans/settings.json
++++ b/frontend/src/i18n/locales/zh-Hans/settings.json
+@@ -822,6 +822,17 @@
+       "accountRoutingOverrideHelp": "默认留空，可填写 us 或 us_cr，按填写值发送账号路由请求头，留空则删除此请求头",
+       "description": "配置发往上游的请求参数"
+     },
++    "multiAgent": {
++      "title": "全局多代理指令",
++      "enable": "启用全局多代理指令",
++      "description": "向 OpenAI Responses 请求追加多代理建议，默认关闭",
++      "model": "子代理模型",
++      "modelHelp": "从模型目录选择或输入自定义模型，主会话模型不变",
++      "parallelLimit": "每会话子代理并行建议上限",
++      "parallelHelp": "默认 30，最高 100，实际并行数量由本地客户端控制",
++      "invalidParallelLimit": "请输入 1～100 的整数",
++      "invalidModel": "模型 ID 必须为 1～256 字节，不含空白或控制字符"
++    },
+     "websocketPool": {
+       "title": "连接池",
+       "description": "管理上游连接的建连、超时与回收",
+diff --git a/frontend/src/i18n/locales/zh-Hant/settings.json b/frontend/src/i18n/locales/zh-Hant/settings.json
+index b164093..74b7059 100644
+--- a/frontend/src/i18n/locales/zh-Hant/settings.json
++++ b/frontend/src/i18n/locales/zh-Hant/settings.json
+@@ -822,6 +822,17 @@
+       "accountRoutingOverrideHelp": "預設留空，可填寫 us 或 us_cr，依填寫值傳送帳號路由請求標頭，留空則刪除此標頭",
+       "description": "配置發往上游的請求參數"
+     },
++    "multiAgent": {
++      "title": "全域多代理指令",
++      "enable": "啟用全域多代理指令",
++      "description": "向 OpenAI Responses 請求附加多代理建議，預設關閉",
++      "model": "子代理模型",
++      "modelHelp": "從模型目錄選擇或輸入自訂模型，主會話模型不變",
++      "parallelLimit": "每會話子代理並行建議上限",
++      "parallelHelp": "預設 30，最高 100，實際並行數量由本機客戶端控制",
++      "invalidParallelLimit": "請輸入 1～100 的整數",
++      "invalidModel": "模型 ID 必須為 1～256 位元組，不含空白或控制字元"
++    },
+     "websocketPool": {
+       "title": "連線池",
+       "description": "管理上游連線的建立、逾時與回收",
+diff --git a/frontend/src/views/settings/components/MultiAgentCard.vue b/frontend/src/views/settings/components/MultiAgentCard.vue
+new file mode 100644
+index 0000000..c304844
+--- /dev/null
++++ b/frontend/src/views/settings/components/MultiAgentCard.vue
+@@ -0,0 +1,99 @@
++<script setup lang="ts">
++import type { OpenAiMultiAgentSettings } from '@/api'
++import { ZCard, ZFormItem, ZInput, ZSelect, ZSwitch } from '@codex-proxy/ui'
++import { computed, ref, watch } from 'vue'
++import { useI18n } from 'vue-i18n'
++import { getPricing } from '@/api'
++import { useRequestState } from '@/composables/useRequestState'
++
++const props = defineProps<{ active: boolean, disabled: boolean }>()
++const model = defineModel<Omit<OpenAiMultiAgentSettings, 'maxParallelAgents'> & { maxParallelAgents: number | null }>({ required: true })
++const { t } = useI18n({ useScope: 'global' })
++const catalog = ref<string[]>([])
++const query = ref('')
++const request = useRequestState()
++let loaded = false
++const options = computed(() => [
++  ...new Set([
++    model.value.model,
++    'gpt-6-astra',
++    ...catalog.value,
++    ...(query.value.trim()
++      ? [
++          query.value.trim(),
++        ]
++      : []),
++  ]),
++].filter(Boolean).map(value => ({ value, label: value })))
++const parallelLimit = computed({
++  get: () => model.value.maxParallelAgents === null
++    ? ''
++    : String(model.value.maxParallelAgents),
++  set: (value: string) => {
++    model.value.maxParallelAgents = value.trim()
++      ? Number(value)
++      : null
++  },
++})
++
++watch(() => props.active, async (active) => {
++  if (!active) {
++    request.invalidate()
++    return
++  }
++  if (loaded)
++    return
++  const ticket = request.start()
++  try {
++    const result = await getPricing({ signal: request.signal })
++    if (!request.isCurrent(ticket))
++      return
++    catalog.value = [
++      ...new Set([result.defaults, result.synced, result.overrides]
++        .flatMap(source => Object.entries(source.openai ?? {})
++          .filter(([, pricing]) => !pricing.bands.image)
++          .map(([id]) => id))),
++    ].sort()
++    loaded = true
++  }
++  catch (cause) {
++    request.fail(ticket, cause)
++  }
++  finally {
++    request.finish(ticket)
++  }
++}, { immediate: true })
++</script>
++
++<template>
++  <ZCard :title="t('settings.multiAgent.title')" :description="t('settings.multiAgent.description')" class="@container">
++    <template #actions>
++      <ZSwitch
++        v-model="model.enabled"
++        :aria-label="t('settings.multiAgent.enable')"
++        :active-text="t('common.values.on')"
++        :inactive-text="t('common.values.off')"
++        :disabled="disabled"
++        inline-prompt
++        :width="56"
++      />
++    </template>
++    <div class="grid min-w-0 gap-4.5 @md:grid-cols-2 @md:items-start">
++      <ZFormItem prop="openaiRequestSettings.multiAgent.model" :label="t('settings.multiAgent.model')" :description="t('settings.multiAgent.modelHelp')">
++        <ZSelect
++          :model-value="model.model"
++          :options="options"
++          :aria-label="t('settings.multiAgent.model')"
++          :disabled="disabled || !model.enabled"
++          :loading="request.loading.value"
++          filterable
++          @query-change="query = $event"
++          @update:model-value="model.model = $event ?? ''"
++        />
++      </ZFormItem>
++      <ZFormItem prop="openaiRequestSettings.multiAgent.maxParallelAgents" :label="t('settings.multiAgent.parallelLimit')" :description="t('settings.multiAgent.parallelHelp')">
++        <ZInput v-model="parallelLimit" :aria-label="t('settings.multiAgent.parallelLimit')" :disabled="disabled || !model.enabled" type="number" min="1" max="100" step="1" />
++      </ZFormItem>
++    </div>
++  </ZCard>
++</template>
+diff --git a/frontend/src/views/settings/composables/useSettingsForm.ts b/frontend/src/views/settings/composables/useSettingsForm.ts
+index abf73cb..194b308 100644
+--- a/frontend/src/views/settings/composables/useSettingsForm.ts
++++ b/frontend/src/views/settings/composables/useSettingsForm.ts
+@@ -46,6 +46,11 @@ export function useSettingsForm() {
+       oauthGuardianReviewModel: true,
+       residency: '',
+       accountRoutingOverride: '',
++      multiAgent: {
++        enabled: false,
++        model: 'gpt-6-astra',
++        maxParallelAgents: 30 as number | null,
++      },
+     },
+     requestLocationEnabled: false,
+     requestLocation: {
+@@ -305,6 +310,11 @@ export function useSettingsForm() {
+ 
+           residency: form.openaiRequestSettings.residency || null,
+           accountRoutingOverride: form.openaiRequestSettings.accountRoutingOverride || null,
++          multiAgent: {
++            enabled: form.openaiRequestSettings.multiAgent.enabled,
++            model: form.openaiRequestSettings.multiAgent.model.trim(),
++            maxParallelAgents: form.openaiRequestSettings.multiAgent.maxParallelAgents ?? 0,
++          },
+         },
+         requestLocationEnabled: form.requestLocationEnabled,
+         requestLocation,
+diff --git a/frontend/src/views/settings/composables/useSettingsFormRules.ts b/frontend/src/views/settings/composables/useSettingsFormRules.ts
+index c4dd259..a1a4b7e 100644
+--- a/frontend/src/views/settings/composables/useSettingsFormRules.ts
++++ b/frontend/src/views/settings/composables/useSettingsFormRules.ts
+@@ -25,6 +25,14 @@ export function useSettingsFormRules(form: () => SettingsForm) {
+   })
+ 
+   return computed<FormRules<SettingsForm>>(() => ({
++    'openaiRequestSettings.multiAgent.maxParallelAgents': integer(1, 100, t('settings.multiAgent.invalidParallelLimit')),
++    'openaiRequestSettings.multiAgent.model': {
++      validator: (_rule, value: string) => Boolean(value)
++        && !/[\s\p{Cc}]/u.test(value)
++        && new TextEncoder().encode(value).length <= 256,
++      message: t('settings.multiAgent.invalidModel'),
++      trigger: ['blur', 'change'],
++    },
+     'openaiWebsocketPool.maxAgeMs': integer(1, Number.MAX_SAFE_INTEGER, t('settings.websocketPool.invalidPositive')),
+     'openaiWebsocketPool.maxConnecting': integer(1, 4294967295, t('settings.websocketPool.invalidPositive')),
+     'openaiWebsocketPool.fastPathBudgetMs': integer(1, 15000, t('settings.websocketPool.invalidBudget')),
+diff --git a/frontend/src/views/settings/index.vue b/frontend/src/views/settings/index.vue
+index e02f8d4..6f38e64 100644
+--- a/frontend/src/views/settings/index.vue
++++ b/frontend/src/views/settings/index.vue
+@@ -19,6 +19,7 @@ import ConcurrencyPolicyCard from './components/ConcurrencyPolicyCard.vue'
+ import AccountErrorProtectionCard from './components/error-protection/index.vue'
+ import GuardianReviewCard from './components/GuardianReviewCard.vue'
+ import ModelAliasesCard from './components/ModelAliasesCard.vue'
++import MultiAgentCard from './components/MultiAgentCard.vue'
+ import OpenAiRequestCard from './components/OpenAiRequestCard.vue'
+ import PricingSection from './components/pricing/index.vue'
+ import PrivacyPolicyCard from './components/privacy/index.vue'
+@@ -301,6 +302,11 @@ watch(() => !loading.value && route.hash === '#reset-credits', async (ready) =>
+                   :disabled="disabled"
+                 />
+                 <WebSocketPoolCard v-model="form.openaiWebsocketPool" :disabled="disabled" class="col-span-full" />
++                <MultiAgentCard
++                  v-model="form.openaiRequestSettings.multiAgent"
++                  :active="section === 'upstream' && provider === 'openai'"
++                  :disabled="disabled"
++                />
+                 <GuardianReviewCard
+                   v-model="form.openaiRequestSettings.oauthGuardianReviewModel"
+                   v-model:reserved-concurrency="openaiGuardianReservedConcurrencyValue"
