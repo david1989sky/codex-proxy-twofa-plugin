@@ -1,5 +1,5 @@
 mod registration;
-mod response;
+pub(crate) mod response;
 mod router;
 mod validation;
 

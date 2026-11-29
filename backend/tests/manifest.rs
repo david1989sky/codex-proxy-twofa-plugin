@@ -16,13 +16,25 @@ fn author_manifest_declares_management_and_private_state() {
         manifest.plugin_id().expect("derived plugin id"),
         "david1989sky.codex-proxy-twofa"
     );
-    assert_eq!(manifest.version.to_string(), "0.1.15");
+    assert_eq!(manifest.version.to_string(), "0.1.16");
     assert_eq!(
         manifest.engines.codex_proxy_rs.to_string(),
         ">=3.58.0, <4.0.0"
     );
     assert!(manifest.contributes.contains_key(&Capability::Management));
     assert!(manifest.resources.contains_key("web/index.html"));
-    assert_eq!(manifest.state.len(), 1);
-    assert_eq!(manifest.state[0].namespace, "twofa");
+    assert_eq!(manifest.state.len(), 2);
+    assert!(
+        manifest
+            .state
+            .iter()
+            .any(|state| state.namespace == "twofa")
+    );
+    assert!(
+        manifest
+            .state
+            .iter()
+            .any(|state| state.namespace == "automation")
+    );
+    assert!(manifest.contributes.contains_key(&Capability::Maintenance));
 }

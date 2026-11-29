@@ -48,11 +48,41 @@ test('OAuth browser context uses the worker network instead of the account proxy
   }))
   assert.equal(options.proxy, undefined)
 })
+test('an individual run can use a private OAuth adapter without an administrator cookie', async () => {
+  const calls = []
+  const browser = { newContext: async () => { throw new Error('fixture stops after start') } }
+  const run = createBrowserRunner({ browser, upstream: async () => { throw new Error('default upstream must not run') } })
+  await assert.rejects(run({
+    credentials: { email: 'fixture@example.com' }, targetAccountId: 'original',
+    signal: new AbortController().signal, update: () => {},
+    upstream: async (...args) => {
+      calls.push(args)
+      return { authorizationUrl: 'https://auth.openai.com/oauth/authorize?state=x&redirect_uri=http%3A%2F%2Flocalhost%3A1455%2Fauth%2Fcallback' }
+    },
+  }), /fixture stops after start/)
+  assert.equal(calls.length, 1)
+  assert.equal(calls[0][0], '/api/admin/accounts/oauth/start')
+  assert.equal(calls[0][1], undefined)
+  assert.equal(calls[0][2].accountId, 'original')
+})
+test('pending OAuth start cancels before creating a browser and registers cleanup', async () => {
+  let contexts = 0
+  let cleanup
+  const abort = new AbortController()
+  const run = createBrowserRunner({ browser: { newContext: async () => { contexts++ } }, upstream: () => new Promise(() => {}) })
+  const pending = run({ credentials: { email: 'fixture@example.com' }, signal: abort.signal,
+    update: () => {}, waitForCleanup: value => { cleanup = value } })
+  abort.abort()
+  assert.ok(cleanup instanceof Promise)
+  await assert.rejects(pending)
+  assert.equal(contexts, 0)
+})
 test('real browser completes password + TOTP + consent, masks takeover, validates callback and cancels', async t => {
   let manual = false
   let wrongState = false
   let completeCount = 0
   let redirectForeign = false
+  let captcha = false
   let foreignRequests = 0
   const foreign = createServer((_req, res) => {
     foreignRequests++
@@ -69,6 +99,7 @@ test('real browser completes password + TOTP + consent, masks takeover, validate
     const url = new URL(req.url, 'http://fixture')
     const html = value => { res.setHeader('content-type', 'text/html'); res.end(value) }
     if (url.pathname === '/oauth/authorize') {
+      if (captcha) return html('<h1>Verify you are human</h1><iframe src="/captcha"></iframe>')
       if (redirectForeign) return res.writeHead(302, { location: `http://127.0.0.1:${foreign.address().port}/password` }).end()
       return html(fields('name="username" type="email"', 'Log in', '/password'))
     }
@@ -116,6 +147,13 @@ test('real browser completes password + TOTP + consent, masks takeover, validate
   const input = () => ({ credentials: { email: 'fixture@example.com', password: 'fixture-password', totpSecret: secret }, cookie: 'fixture-cookie', settings: { weight: 2 }, signal: new AbortController().signal, update: stage => { stages.push(stage) } })
   assert.equal((await run(input()).catch(error => { console.info('fixture stages:', stages); throw error })).accountId, 'fixture-account')
   assert.ok(stages.includes('totp'))
+  const privateCalls = []
+  assert.equal((await run({ ...input(), cookie: undefined, upstream: (path, cookie, body) => {
+    privateCalls.push({ path, cookie })
+    return upstream(path, 'fixture-cookie', body)
+  } })).accountId, 'fixture-account')
+  assert.deepEqual(privateCalls.map(call => call.path), ['/api/admin/accounts/oauth/start', '/api/admin/accounts/oauth/complete'])
+  assert.ok(privateCalls.every(call => call.cookie === undefined))
   reauthorizing = true
   assert.equal((await run({ ...input(), targetAccountId: 'fixture-account' })).accountId, 'fixture-account')
   reauthorizing = false
@@ -132,12 +170,25 @@ test('real browser completes password + TOTP + consent, masks takeover, validate
   manual = false
   wrongState = true
   await assert.rejects(run(input()), /回调/)
+  wrongState = false
+  captcha = true
+  let captchaControls
+  const captchaAbort = new AbortController()
+  await assert.rejects(run({ ...input(), signal: captchaAbort.signal, update: (stage, controls) => {
+    assert.equal(stage, 'waiting')
+    captchaControls = controls
+    captchaAbort.abort()
+  } }))
+  assert.ok(captchaControls)
+  assert.throws(() => captchaControls.input({ kind: 'resume' }), /409/)
+  assert.equal(browser.contexts().length, 0)
+  captcha = false
   const abort = new AbortController()
   abort.abort()
   await assert.rejects(run({ ...input(), signal: abort.signal }))
   redirectForeign = true
   await assert.rejects(run(input()), /跳转/)
   assert.equal(foreignRequests, 0)
-  assert.equal(completeCount, 3)
+  assert.equal(completeCount, 4)
   assert.equal(browser.contexts().length, 0)
 })

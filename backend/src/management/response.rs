@@ -4,11 +4,11 @@ use gateway_plugin_sdk::{
 use serde::Serialize;
 use serde_json::json;
 
-pub(super) const JSON_CONTENT_TYPE: &str = "application/json";
-pub(super) type ApiResult = Result<TypedReply<ManagementResponse>, ApiError>;
+pub(crate) const JSON_CONTENT_TYPE: &str = "application/json";
+pub(crate) type ApiResult = Result<TypedReply<ManagementResponse>, ApiError>;
 
 #[derive(Serialize)]
-pub(super) struct ApiError {
+pub(crate) struct ApiError {
     #[serde(skip)]
     status: u16,
     code: &'static str,
@@ -63,11 +63,11 @@ impl From<serde_json::Error> for ApiError {
     }
 }
 
-pub(super) fn json_reply(body: &impl Serialize) -> ApiResult {
+pub(crate) fn json_reply(body: &impl Serialize) -> ApiResult {
     encode(200, body).map_err(|_| ApiError::new(500, "encoding", "管理接口响应编码失败"))
 }
 
-pub(super) fn raw_json(
+pub(crate) fn raw_json(
     status: u16,
     body: Vec<u8>,
 ) -> Result<TypedReply<ManagementResponse>, PluginFault> {

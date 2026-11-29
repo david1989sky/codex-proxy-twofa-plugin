@@ -56,6 +56,7 @@ function takeover(page, signal, resume) {
         || (value.kind === 'scroll' && Number.isFinite(value.delta) && Math.abs(value.delta) <= 2000)
       if (!valid) throw new PublicError(400, '验证操作格式错误')
       chain = chain.catch(() => {}).then(async () => {
+        signal.throwIfAborted()
         if (value.kind === 'resume') resume()
         if (value.kind === 'click') await page.mouse.click(value.x, value.y)
         if (value.kind === 'text') await page.keyboard.insertText(value.text)
@@ -67,10 +68,23 @@ function takeover(page, signal, resume) {
   }
 }
 
-export function createBrowserRunner({ browser, upstream, allowedOrigin = 'https://auth.openai.com', timeoutMs = 300000 }) {
-  return async ({ credentials, cookie, settings, targetAccountId, outboundProxyId, signal, update }) => {
+async function abortable(pending, signal) {
+  let abort
+  try {
+    return await Promise.race([pending, new Promise((_resolve, reject) => {
+      abort = () => reject(signal.reason)
+      signal.addEventListener('abort', abort, { once: true })
+      if (signal.aborted) abort()
+    })])
+  } finally {
+    signal.removeEventListener('abort', abort)
+  }
+}
+
+export function createBrowserRunner({ browser, upstream, allowedOrigin = 'https://auth.openai.com', timeoutMs }) {
+  const run = async ({ credentials, cookie, settings, targetAccountId, outboundProxyId, signal, update, upstream: runUpstream = upstream }) => {
     signal.throwIfAborted()
-    const flow = await upstream('/api/admin/accounts/oauth/start', cookie, { provider: 'openai', name: credentials.email, ...(targetAccountId ? { accountId: targetAccountId } : { outboundProxyId }) })
+    const flow = await abortable(runUpstream('/api/admin/accounts/oauth/start', cookie, { provider: 'openai', name: credentials.email, ...(targetAccountId ? { accountId: targetAccountId } : { outboundProxyId }) }), signal)
     signal.throwIfAborted()
     const target = oauthTarget(flow.authorizationUrl, allowedOrigin)
     const browserVersion = typeof browser.version === 'function' ? browser.version() : undefined
@@ -79,10 +93,12 @@ export function createBrowserRunner({ browser, upstream, allowedOrigin = 'https:
     let callback
     let callbackError
     let timedOut = false
-    const abort = () => { void context.close().catch(() => {}) }
+    let closing
+    const close = () => closing ||= context.close().catch(() => {})
+    const abort = () => { void close() }
     signal.addEventListener('abort', abort, { once: true })
-    const timeout = setTimeout(() => { timedOut = true; abort() }, timeoutMs)
-    timeout.unref()
+    const timeout = timeoutMs === undefined ? undefined : setTimeout(() => { timedOut = true; abort() }, timeoutMs)
+    timeout?.unref()
     try {
       signal.throwIfAborted()
       if (typeof context.addInitScript === 'function') await context.addInitScript(browserFingerprintInitScript)
@@ -154,9 +170,10 @@ export function createBrowserRunner({ browser, upstream, allowedOrigin = 'https:
       }
       if (callbackError) throw callbackError
       signal.throwIfAborted()
+      clearTimeout(timeout)
       update('importing')
       // 提交已开始时保留真实导入结果，取消只影响尚未提交的账号。
-      return await upstream('/api/admin/accounts/oauth/complete', cookie, { provider: 'openai', flowId: flow.flowId, callbackUrl: callback, ...(targetAccountId ? {} : { settings }) })
+      return await runUpstream('/api/admin/accounts/oauth/complete', cookie, { provider: 'openai', flowId: flow.flowId, callbackUrl: callback, ...(targetAccountId ? {} : { settings }) })
     } catch (error) {
       if (callbackError) throw callbackError
       if (timedOut) throw new PublicError(408, '登录超时，请重试')
@@ -165,7 +182,12 @@ export function createBrowserRunner({ browser, upstream, allowedOrigin = 'https:
     } finally {
       clearTimeout(timeout)
       signal.removeEventListener('abort', abort)
-      await context.close().catch(() => {})
+      await close()
     }
+  }
+  return input => {
+    const pending = run(input)
+    input.waitForCleanup?.(pending)
+    return pending
   }
 }

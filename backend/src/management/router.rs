@@ -1,5 +1,5 @@
 use std::{
-    sync::Arc,
+    sync::{Arc, Mutex},
     time::{SystemTime, UNIX_EPOCH},
 };
 
@@ -27,6 +27,7 @@ use super::{
 pub struct PluginState {
     pub(crate) worker: Arc<WorkerClient>,
     pub(crate) worker_image_digest: String,
+    pub(crate) automation_scan_cursor: Arc<Mutex<Option<String>>>,
 }
 
 #[derive(Clone, Serialize)]
@@ -55,6 +56,7 @@ impl PluginState {
         Self {
             worker,
             worker_image_digest,
+            automation_scan_cursor: Arc::new(Mutex::new(None)),
         }
     }
 }
@@ -70,6 +72,14 @@ enum Operation {
     GetCredentials {
         account_id: String,
     },
+    ViewCredentials {
+        account_id: String,
+    },
+    GetAccountGroups,
+    GetAutomation,
+    UpdateAutomation {
+        settings: Value,
+    },
     DeleteCredentials {
         account_id: String,
     },
@@ -80,12 +90,16 @@ enum Operation {
         account_id: String,
         submission_id: String,
         text: Option<String>,
+        authorization_concurrency: Option<u8>,
+        inactivity_timeout_seconds: Option<u16>,
     },
     StartTask {
         text: String,
         submission_id: String,
         settings: Value,
         outbound_proxy_id: Option<String>,
+        authorization_concurrency: Option<u8>,
+        inactivity_timeout_seconds: Option<u16>,
     },
     GetTask {
         task_id: String,
@@ -229,6 +243,13 @@ async fn import_migration(state: PluginState, call: TypedCall<ManagementRequest>
 
 async fn request(state: PluginState, call: TypedCall<ManagementRequest>) -> ApiResult {
     let operation: Operation = decode_json(&call)?;
+    match operation {
+        Operation::GetAutomation => return crate::automation::get(state, call).await,
+        Operation::UpdateAutomation { settings } => {
+            return crate::automation::update(state, call, settings).await;
+        }
+        _ => {}
+    }
     let (method, path, body) = operation_request(operation)?;
     let synthetic = ManagementRequest {
         method: method.to_owned(),
@@ -247,6 +268,15 @@ async fn request(state: PluginState, call: TypedCall<ManagementRequest>) -> ApiR
 
 fn operation_request(operation: Operation) -> Result<(&'static str, String, Vec<u8>), ApiError> {
     let request = match operation {
+        Operation::GetAutomation | Operation::UpdateAutomation { .. } => {
+            return Err(ApiError::invalid("后台调度操作需要宿主上下文"));
+        }
+        Operation::GetAccountGroups => ("GET", "api/groups".to_owned(), Vec::new()),
+        Operation::ViewCredentials { account_id } => (
+            "GET",
+            format!("api/accounts/{account_id}/credentials/view"),
+            Vec::new(),
+        ),
         Operation::GetCredentials { account_id } => (
             "GET",
             format!("api/accounts/{account_id}/credentials"),
@@ -266,12 +296,19 @@ fn operation_request(operation: Operation) -> Result<(&'static str, String, Vec<
             account_id,
             submission_id,
             text,
+            authorization_concurrency,
+            inactivity_timeout_seconds,
         } => {
             let mut body = serde_json::Map::new();
             body.insert("submissionId".to_owned(), Value::String(submission_id));
             if let Some(text) = text {
                 body.insert("text".to_owned(), Value::String(text));
             }
+            add_task_options(
+                &mut body,
+                authorization_concurrency,
+                inactivity_timeout_seconds,
+            )?;
             (
                 "POST",
                 format!("api/accounts/{account_id}/reauthorize"),
@@ -284,8 +321,23 @@ fn operation_request(operation: Operation) -> Result<(&'static str, String, Vec<
             submission_id,
             settings,
             outbound_proxy_id,
+            authorization_concurrency,
+            inactivity_timeout_seconds,
         } => {
-            let body = json!({ "text": text, "submissionId": submission_id, "settings": settings, "outboundProxyId": outbound_proxy_id });
+            let mut body = serde_json::Map::from_iter([
+                ("text".to_owned(), Value::String(text)),
+                ("submissionId".to_owned(), Value::String(submission_id)),
+                ("settings".to_owned(), settings),
+                (
+                    "outboundProxyId".to_owned(),
+                    outbound_proxy_id.map_or(Value::Null, Value::String),
+                ),
+            ]);
+            add_task_options(
+                &mut body,
+                authorization_concurrency,
+                inactivity_timeout_seconds,
+            )?;
             (
                 "POST",
                 "api/tasks".to_owned(),
@@ -321,6 +373,27 @@ fn operation_request(operation: Operation) -> Result<(&'static str, String, Vec<
     Ok(request)
 }
 
+fn add_task_options(
+    body: &mut serde_json::Map<String, Value>,
+    concurrency: Option<u8>,
+    timeout: Option<u16>,
+) -> Result<(), ApiError> {
+    if concurrency.is_some_and(|value| !(1..=5).contains(&value))
+        || timeout.is_some_and(|value| !(5..=600).contains(&value))
+    {
+        return Err(ApiError::invalid(
+            "授权并发须为 1 至 5，无操作超时须为 5 至 600 秒",
+        ));
+    }
+    if let Some(value) = concurrency {
+        body.insert("authorizationConcurrency".to_owned(), json!(value));
+    }
+    if let Some(value) = timeout {
+        body.insert("inactivityTimeoutSeconds".to_owned(), json!(value));
+    }
+    Ok(())
+}
+
 fn validate_operation_request(path: &str, body: &[u8]) -> Result<(), ApiError> {
     for segment in path.split('/') {
         if matches!(
@@ -330,6 +403,8 @@ fn validate_operation_request(path: &str, body: &[u8]) -> Result<(), ApiError> {
                 | "tasks"
                 | "items"
                 | "credentials"
+                | "view"
+                | "groups"
                 | "delete"
                 | "reauthorize"
                 | "cancel"
@@ -375,7 +450,7 @@ fn now() -> String {
 #[cfg(test)]
 mod tests {
     use super::{Operation, operation_request};
-    use serde_json::json;
+    use serde_json::{Value, json};
 
     #[test]
     fn decodes_start_task_payload_with_camel_case_fields() {
@@ -431,5 +506,51 @@ mod tests {
         assert_eq!(method, "DELETE");
         assert_eq!(path, "api/accounts/acct_fixture/delete");
         assert!(body.is_empty());
+    }
+
+    #[test]
+    fn task_options_are_separate_from_import_settings_and_bounded() {
+        for (concurrency, timeout, expected) in [
+            (3, 45, true),
+            (0, 30, false),
+            (6, 30, false),
+            (2, 4, false),
+            (2, 601, false),
+        ] {
+            let operation: Operation = serde_json::from_value(json!({
+                "operation": "startTask", "text": "fixture", "submissionId": "fixture",
+                "settings": {"groupIds": ["group-fixture"], "concurrencyLimit": null},
+                "authorizationConcurrency": concurrency, "inactivityTimeoutSeconds": timeout,
+            }))
+            .unwrap_or_else(|error| panic!("task fixture: {error}"));
+            let result = operation_request(operation);
+            assert_eq!(result.is_ok(), expected);
+            if let Ok((_, _, bytes)) = result {
+                let body: Value = serde_json::from_slice(&bytes).unwrap_or_default();
+                assert_eq!(body["authorizationConcurrency"], concurrency);
+                assert_eq!(body["inactivityTimeoutSeconds"], timeout);
+                assert_eq!(body["settings"]["groupIds"], json!(["group-fixture"]));
+                assert_eq!(body["settings"]["concurrencyLimit"], Value::Null);
+            }
+        }
+    }
+
+    #[test]
+    fn explicit_credentials_view_and_group_operations_map_to_narrow_worker_routes() {
+        for (operation, path) in [
+            (
+                json!({"operation":"viewCredentials", "accountId":"acct_fixture"}),
+                "api/accounts/acct_fixture/credentials/view",
+            ),
+            (json!({"operation":"getAccountGroups"}), "api/groups"),
+        ] {
+            let operation = serde_json::from_value(operation)
+                .unwrap_or_else(|error| panic!("operation: {error}"));
+            let (method, actual_path, body) =
+                operation_request(operation).unwrap_or_else(|_| panic!("valid operation"));
+            assert_eq!(method, "GET");
+            assert_eq!(actual_path, path);
+            assert!(body.is_empty());
+        }
     }
 }

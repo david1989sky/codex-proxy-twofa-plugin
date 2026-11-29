@@ -102,6 +102,10 @@ impl WorkerClient {
             builder = builder.body(payload.to_vec());
         }
         let response = builder.send().await.map_err(|_| WorkerError::Transport)?;
+        Self::read_response(response).await
+    }
+
+    async fn read_response(response: reqwest::Response) -> Result<WorkerResponse, WorkerError> {
         let status = response.status();
         let content_type = response
             .headers()
@@ -118,6 +122,59 @@ impl WorkerClient {
             content_type,
             body: unwrap_worker_body(status, &bytes),
         })
+    }
+
+    pub(crate) async fn bind_automation(
+        &self,
+        request: &ManagementRequest,
+        body: &Value,
+    ) -> Result<Value, WorkerError> {
+        let synthetic = ManagementRequest {
+            method: "POST".to_owned(),
+            path: "api/automation/bind".to_owned(),
+            query: String::new(),
+            content_type: Some("application/json".to_owned()),
+            headers: request.headers.clone(),
+        };
+        let payload = serde_json::to_vec(body).map_err(|_| WorkerError::InvalidResponse)?;
+        let response = self.forward(&synthetic, &payload).await?;
+        if response.status != 200 {
+            return Err(WorkerError::Transport);
+        }
+        serde_json::from_slice(&response.body).map_err(|_| WorkerError::InvalidResponse)
+    }
+
+    pub(crate) async fn automation(
+        &self,
+        operation: &str,
+        token: &str,
+        body: &Value,
+    ) -> Result<Value, WorkerError> {
+        if !matches!(
+            operation,
+            "poll" | "start" | "claim" | "ack" | "cancel" | "configure"
+        ) || token.len() < 32
+            || token.len() > 256
+        {
+            return Err(WorkerError::InvalidPath);
+        }
+        let response = self
+            .client
+            .post(
+                self.base_url
+                    .join(&format!("internal/twofa/automation/{operation}"))
+                    .map_err(|_| WorkerError::InvalidPath)?,
+            )
+            .bearer_auth(token)
+            .json(body)
+            .send()
+            .await
+            .map_err(|_| WorkerError::Transport)?;
+        let response = Self::read_response(response).await?;
+        if response.status != 200 {
+            return Err(WorkerError::Transport);
+        }
+        serde_json::from_slice(&response.body).map_err(|_| WorkerError::InvalidResponse)
     }
 
     pub async fn health(&self) -> Result<Value, WorkerError> {
@@ -142,6 +199,11 @@ fn worker_path(method: &str, path: &str) -> Option<String> {
     }
     if method == "GET" && path == "api/accounts" {
         return Some("/api/admin/twofa/accounts".to_owned());
+    }
+    if (method == "GET" && matches!(path, "api/groups" | "api/automation"))
+        || (method == "POST" && path == "api/automation/bind")
+    {
+        return Some(format!("/api/admin/twofa/{}", path.strip_prefix("api/")?));
     }
     if path == "api/migration" || path == "api/migration/import" {
         return None;

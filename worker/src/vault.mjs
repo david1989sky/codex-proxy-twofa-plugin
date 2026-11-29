@@ -59,6 +59,13 @@ export async function openVault({ directory, keyFile }) {
     await atomicWrite(checkFile, encrypt('key-check', 'cpr-twofa-v1'))
   }
   return {
+    async getAutomation() {
+      try { return decrypt('automation-settings', await readFile(join(directory, '.automation.json'), 'utf8')) }
+      catch (error) { if (error.code === 'ENOENT') return null; throw error }
+    },
+    async setAutomation(value) {
+      await withRecordLock('automation-settings', () => atomicWrite(join(directory, '.automation.json'), encrypt('automation-settings', value)))
+    },
     async markPendingDelete(id) {
       if (!id) throw new Error('Missing account ID')
       await atomicWrite(pendingPathFor(id), encrypt('pending-delete', { id }))
