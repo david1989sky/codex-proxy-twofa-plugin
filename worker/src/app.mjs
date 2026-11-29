@@ -1,8 +1,14 @@
 import { createHash } from 'node:crypto'
 import Fastify from 'fastify'
 import { Jobs, parseAccounts, PublicError } from './core.mjs'
+import { registerAccountInformation } from './account-information.mjs'
+import { registerAutomationRoutes } from './automation.mjs'
 
 const prefix = '/api/admin/twofa'
+const taskOptionsSchema = {
+  authorizationConcurrency: { type: 'integer', minimum: 1, maximum: 5 },
+  inactivityTimeoutSeconds: { type: 'integer', minimum: 5, maximum: 600 },
+}
 const settingsSchema = {
   type: 'object', additionalProperties: false, required: ['enabled', 'concurrencyLimit', 'weight', 'groupIds'],
   properties: {
@@ -91,11 +97,12 @@ async function resolveProxy(id, cookie, upstream, proxyMap, requireTest = true) 
   throw new PublicError(400, '所选代理不存在')
 }
 
-export async function createApp({ origin, upstream, run, vault, proxyMap = {}, leaseMs }) {
+export async function createApp({ origin, upstream, run, vault, proxyMap = {}, leaseMs, automation }) {
   const app = Fastify({ logger: false, bodyLimit: 140000, disableRequestLogging: true, ajv: { customOptions: { removeAdditional: false } } })
   const accountOperations = new Set()
   const reauthReasons = new Set(['credential_invalid', 'credential_expired'])
   const localReauthFailures = new Map()
+  const unsubscribeAuthorized = automation?.onAuthorized?.(id => localReauthFailures.delete(id))
   async function withAccountLock(id, action) {
     if (accountOperations.has(id)) throw new PublicError(409, '此账号的 2FA 信息正在使用，请稍后重试')
     accountOperations.add(id)
@@ -176,6 +183,7 @@ export async function createApp({ origin, upstream, run, vault, proxyMap = {}, l
   app.addHook('onRequest', async (request, reply) => {
     reply.header('Cache-Control', 'no-store').header('X-Content-Type-Options', 'nosniff')
     if (request.url === '/health') return
+    if (automation && await automation.authorizePrivate(request)) return
     if (request.headers['x-cpr-twofa'] !== '1' || (request.headers.origin && request.headers.origin !== origin)
       || (!['GET', 'HEAD'].includes(request.method) && request.headers.origin !== origin))
       throw new PublicError(403, '来源验证失败')
@@ -188,7 +196,14 @@ export async function createApp({ origin, upstream, run, vault, proxyMap = {}, l
     request.owner = createHash('sha256').update(session).digest('hex')
   })
   const ok = data => ({ code: 200, message: 'ok', data })
+  if (automation) {
+    registerAutomationRoutes(app, automation)
+    app.get(`${prefix}/automation`, () => ok(automation.status()))
+    app.post(`${prefix}/automation/bind`, async request => ok(await automation.bind(request.body)))
+    app.addHook('onClose', async () => { unsubscribeAuthorized?.(); await automation.close() })
+  }
   app.get('/health', () => ok({ ready: true }))
+  registerAccountInformation(app, { prefix, upstream, vault, accountDetail, requireVault, ok })
   app.get(`${prefix}/accounts`, async request => {
     requireVault()
     for (const id of await vault.pendingDeletions?.() ?? []) {
@@ -261,7 +276,7 @@ export async function createApp({ origin, upstream, run, vault, proxyMap = {}, l
   }))
   app.post(`${prefix}/accounts/:accountId/reauthorize`, { schema: { params: accountParams, body: {
     type: 'object', additionalProperties: false, required: ['submissionId'],
-    properties: { submissionId: { type: 'string', minLength: 1, maxLength: 128 }, text: { type: 'string', maxLength: 4096 } },
+    properties: { ...taskOptionsSchema, submissionId: { type: 'string', minLength: 1, maxLength: 128 }, text: { type: 'string', maxLength: 4096 } },
   } } }, async request => withAccountLock(request.params.accountId, async () => {
     requireVault()
     const account = await accountDetail(request.params.accountId, request.sessionCookie)
@@ -275,7 +290,9 @@ export async function createApp({ origin, upstream, run, vault, proxyMap = {}, l
       } else credentials = (await vault.get(account.id))?.credentials
       if (!credentials) throw new PublicError(404, '此账号尚未保存 2FA 信息，请先补录')
       checkEmail(account, credentials)
-      return ok(jobs.create({ targetAccountId: account.id, credentials: [credentials], submissionId: request.body.submissionId, owner: request.owner, cookie: request.sessionCookie }))
+      return ok(jobs.create({ targetAccountId: account.id, credentials: [credentials], submissionId: request.body.submissionId,
+        authorizationConcurrency: request.body.authorizationConcurrency, inactivityTimeoutSeconds: request.body.inactivityTimeoutSeconds,
+        owner: request.owner, cookie: request.sessionCookie }))
     } catch (error) {
       if (credentials) { credentials.password = ''; credentials.totpSecret = '' }
       throw error
@@ -283,7 +300,7 @@ export async function createApp({ origin, upstream, run, vault, proxyMap = {}, l
   }))
   app.post(`${prefix}/tasks`, { schema: { body: {
     type: 'object', additionalProperties: false, required: ['text', 'settings', 'submissionId'],
-    properties: { text: { type: 'string', maxLength: 131072 }, settings: settingsSchema,
+    properties: { ...taskOptionsSchema, text: { type: 'string', maxLength: 131072 }, settings: settingsSchema,
       submissionId: { type: 'string', minLength: 1, maxLength: 128 }, outboundProxyId: { type: 'string', maxLength: 128 } },
   } } }, async request => {
     const credentials = parseAccounts(request.body.text)

@@ -15,7 +15,13 @@ path = "tests/manifest.rs"
 name = "runtime"
 path = "tests/runtime.rs"
 
+[[test]]
+name = "automation"
+path = "tests/automation.rs"
+
 [dependencies]
+base64 = "0.22.1"
+getrandom = "0.4.3"
 gateway-plugin-sdk = { git = "https://github.com/zyycn/codex-proxy-rs.git", rev = "91d3b8cad88683aeaee161d6df455b03be48d0cd", features = ["io"] }
 reqwest = { version = "0.12.24", default-features = false, features = ["json", "rustls-tls"] }
 serde = { version = "1.0.228", features = ["derive"] }

@@ -3,7 +3,7 @@
   "name": "codex-proxy-twofa",
   "displayName": "批量 2FA 授权",
   "publisher": "david1989sky",
-  "version": "0.1.15",
+  "version": "0.1.16",
   "description": "Codex Proxy RS 批量 2FA 导入与自动授权 companion 插件",
   "license": "Apache-2.0",
   "author": "david1989sky",
@@ -13,7 +13,8 @@
   "main": "bin/plugin",
   "runtime": "trustedProcess",
   "contributes": {
-    "management": { "version": 2 }
+    "management": { "version": 2 },
+    "maintenance": { "version": 1 }
   },
   "configurationSchema": {
     "type": "object",
@@ -38,6 +39,32 @@
     "web/app.css": "text/css"
   },
   "state": [
+    {
+      "namespace": "automation",
+      "schemaVersion": 1,
+      "schema": {
+        "type": "object",
+        "required": ["token", "settings"],
+        "properties": {
+          "token": { "type": "string", "pattern": "^[a-f0-9]{64}$", "maxLength": 64 },
+          "bound": { "type": "boolean" },
+          "settings": {
+            "type": "object", "additionalProperties": false,
+            "required": ["enabled", "authorizationConcurrency", "inactivityTimeoutSeconds"],
+            "properties": {
+              "enabled": { "type": "boolean" },
+              "authorizationConcurrency": { "type": "integer", "minimum": 1, "maximum": 5 },
+              "inactivityTimeoutSeconds": { "type": "integer", "minimum": 5, "maximum": 600 }
+            }
+          }
+        },
+        "additionalProperties": false
+      },
+      "maximumRecords": 1,
+      "maximumBytes": 8192,
+      "maximumValueBytes": 8192,
+      "migratesFrom": []
+    },
     {
       "namespace": "twofa",
       "schemaVersion": 1,

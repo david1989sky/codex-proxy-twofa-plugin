@@ -1,4 +1,5 @@
 mod app;
+mod automation;
 mod host_calls;
 mod management;
 mod worker_client;

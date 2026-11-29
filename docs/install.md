@@ -1,22 +1,22 @@
 # 安装与更新
 
-目标服务器需要 Codex Proxy RS `3.58.0` 或更高的 `3.x` 版本，平台为 `x86_64-unknown-linux-gnu`。插件使用进程协议 `7` 和管理能力 `2`，须用同一 SDK 提交的 CLI 重新编译打包。插件与 Worker 的 API 未改变，已有 `v0.1.13` Worker 可以继续使用；配置中的 `workerImageDigest` 应始终对应实际运行的镜像。首次安装使用同一 GitHub Release 的插件包和 companion Worker。Worker 连接到 RS 的固定 Docker 网络，通过 `cpr-twofa-worker` 服务名访问；RS 容器重启不会改变 Worker 的网络命名空间。
+目标服务器需要 Codex Proxy RS `3.58.0` 或更高的 `3.x` 版本，平台为 `x86_64-unknown-linux-gnu`。插件使用进程协议 `7`、管理能力 `2` 和维护能力 `1`，须用同一 SDK 提交的 CLI 重新编译打包。并发任务、凭据查看和后台恢复要求同一 Release 的 companion Worker，不能沿用 `v0.1.13` Worker；配置中的 `workerImageDigest` 应始终对应实际运行的镜像。Worker 连接到 RS 的固定 Docker 网络，通过 `cpr-twofa-worker` 服务名访问；RS 容器重启不会改变 Worker 的网络命名空间。
 
 ## 首次安装
 
 先下载 Release 中的插件归档、对应 `.sha256`、Worker bundle、bundle `.sha256`、`companion-manifest.json` 和两个 companion 脚本。核对摘要：
 
 ```bash
-sha256sum -c david1989sky.codex-proxy-twofa-0.1.15-x86_64-unknown-linux-gnu.tar.gz.sha256
-sha256sum -c codex-proxy-twofa-worker-0.1.15.tar.gz.sha256
+sha256sum -c david1989sky.codex-proxy-twofa-0.1.16-x86_64-unknown-linux-gnu.tar.gz.sha256
+sha256sum -c codex-proxy-twofa-worker-0.1.16.tar.gz.sha256
 ```
 
 从清单取出固定的镜像摘要，然后在 RS 主机执行：
 
 ```bash
 export PUBLIC_ORIGIN=https://cx.subarx.com
-export WORKER_IMAGE=ghcr.io/david1989sky/codex-proxy-twofa-worker:v0.1.15@sha256:<清单中的 digest>
-export WORKER_BUNDLE=/path/to/codex-proxy-twofa-worker-0.1.15.tar.gz
+export WORKER_IMAGE=ghcr.io/david1989sky/codex-proxy-twofa-worker:v0.1.16@sha256:<清单中的 digest>
+export WORKER_BUNDLE=/path/to/codex-proxy-twofa-worker-0.1.16.tar.gz
 export CPR_TWOFA_RS_CONTAINER=codex-proxy-rs-v380-codex-proxy-rs-1
 export CPR_TWOFA_RS_NETWORK=codex-proxy-rs-v380_default
 sudo -E bash companion-install.sh
@@ -41,8 +41,8 @@ workerImageDigest = sha256:<同一份清单中的 digest>
 
 ```bash
 export PUBLIC_ORIGIN=https://cx.subarx.com
-export WORKER_IMAGE=ghcr.io/david1989sky/codex-proxy-twofa-worker:v0.1.15@sha256:<新版本 digest>
-export WORKER_BUNDLE=/path/to/codex-proxy-twofa-worker-0.1.15.tar.gz
+export WORKER_IMAGE=ghcr.io/david1989sky/codex-proxy-twofa-worker:v0.1.16@sha256:<新版本 digest>
+export WORKER_BUNDLE=/path/to/codex-proxy-twofa-worker-0.1.16.tar.gz
 export CPR_TWOFA_RS_CONTAINER=codex-proxy-rs-v380-codex-proxy-rs-1
 export CPR_TWOFA_RS_NETWORK=codex-proxy-rs-v380_default
 sudo -E bash companion-update.sh

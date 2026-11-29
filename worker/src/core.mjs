@@ -48,13 +48,68 @@ function erase(credentials) {
   credentials.totpSecret = ''
 }
 
+export class AuthorizationLimiter {
+  #active = 0
+  #queue = []
+
+  constructor({ capacity = 5 } = {}) {
+    if (!Number.isInteger(capacity) || capacity < 1 || capacity > 5)
+      throw new PublicError(400, '授权浏览器并发数量须为 1 至 5')
+    this.capacity = capacity
+  }
+
+  get activeCount() { return this.#active }
+  get queuedCount() { return this.#queue.length }
+
+  acquire(signal) {
+    signal?.throwIfAborted()
+    if (this.#active < this.capacity) {
+      this.#active++
+      return this.#release()
+    }
+    return new Promise((resolve, reject) => {
+      const entry = { resolve, signal, abort: () => {
+        this.#queue = this.#queue.filter(item => item !== entry)
+        reject(signal.reason)
+      } }
+      this.#queue.push(entry)
+      signal?.addEventListener('abort', entry.abort, { once: true })
+    })
+  }
+
+  #release() {
+    let released = false
+    return () => {
+      if (released) return
+      released = true
+      const entry = this.#queue.shift()
+      if (entry) {
+        entry.signal?.removeEventListener('abort', entry.abort)
+        entry.resolve(this.#release())
+      } else this.#active--
+    }
+  }
+}
+
+export const authorizationLimiter = new AuthorizationLimiter()
+export const authorizationTargetLocks = new Set()
+
+function taskOption(value, fallback, minimum, maximum, label) {
+  if (value === undefined) return fallback
+  if (!Number.isInteger(value) || value < minimum || value > maximum)
+    throw new PublicError(400, `${label}须为 ${minimum} 至 ${maximum}`)
+  return value
+}
+
 export class Jobs {
   #jobs = new Map()
   #timer
-  constructor({ run, persist, onCredentialFailure, leaseMs = 90000, maxAgeMs = 1800000, retryDelayMs = 750 }) {
+  constructor({ run, persist, onCredentialFailure, limiter = authorizationLimiter, targetLocks = authorizationTargetLocks, leaseMs = 90000, maxAgeMs = 1800000, retryDelayMs = 750 }) {
     this.run = run
     this.persist = persist
     this.onCredentialFailure = onCredentialFailure
+    this.limiter = limiter
+    this.targetLocks = targetLocks
     this.leaseMs = leaseMs
     this.maxAgeMs = maxAgeMs
     this.retryDelayMs = retryDelayMs
@@ -70,6 +125,8 @@ export class Jobs {
         return this.read(job.id, input.owner)
       }
     }
+    const authorizationConcurrency = taskOption(input.authorizationConcurrency, 2, 1, 5, '授权并发数量')
+    const inactivityTimeoutSeconds = taskOption(input.inactivityTimeoutSeconds, 30, 5, 600, '无操作超时秒数')
     if (this.#jobs.size >= 8 || [...this.#jobs.values()].filter(j => j.running).length >= 2)
       throw new PublicError(429, '登录任务繁忙，请稍后重试')
     if ([...this.#jobs.values()].some(j => j.owner === input.owner && j.running))
@@ -79,6 +136,7 @@ export class Jobs {
       id: randomUUID(), owner: input.owner, cookie: input.cookie, submissionId: input.submissionId,
       settings: input.settings, proxy: input.proxy, outboundProxyId: input.outboundProxyId,
       targetAccountId: input.targetAccountId,
+      authorizationConcurrency, inactivityTimeoutSeconds,
       createdAt: Date.now(), touchedAt: Date.now(), running: false, cancelled: false,
       items: input.credentials.map(c => ({ id: randomUUID(), email: c.email, status: 'queued', credentials: c, attempts: 0 })),
     }
@@ -98,6 +156,7 @@ export class Jobs {
     job.touchedAt = Date.now()
     return {
       id: job.id, running: job.running, cancelled: job.cancelled,
+      authorizationConcurrency: job.authorizationConcurrency, inactivityTimeoutSeconds: job.inactivityTimeoutSeconds,
       items: job.items.map(({ id, email, status, message, accountId, attempts, credentialsSaved }) => ({ id, email, status, message, accountId, attempts, credentialsSaved })),
     }
   }
@@ -105,6 +164,7 @@ export class Jobs {
   #start(job, initialDelayMs = 0) {
     job.running = true
     job.abort = new AbortController()
+    if (job.targetAccountId) this.targetLocks.add(job.targetAccountId)
     job.promise = (async () => {
       if (initialDelayMs > 0) {
         try {
@@ -115,56 +175,116 @@ export class Jobs {
           throw error
         }
       }
-      for (const item of job.items) {
-        if (job.cancelled || item.status !== 'queued') continue
-        item.attempts++
-        item.status = 'starting'
-        item.message = undefined
-        let runInput
-        try {
-          runInput = {
-            credentials: item.credentials, settings: job.settings, cookie: job.cookie,
-            targetAccountId: job.targetAccountId,
-            proxy: job.proxy, outboundProxyId: job.outboundProxyId, signal: job.abort.signal,
-            update: (status, controls) => { item.status = status; item.controls = controls },
-          }
-          const result = await this.run(runInput)
-          item.accountId = result.accountId
-          if (this.persist) {
-            // OAuth 已经提交，保存失败只能提示补录，不能将账号标为可重试导入。
-            item.status = 'importing'
-            try {
-              await this.persist({ credentials: item.credentials, accountId: result.accountId, cookie: job.cookie })
-              item.credentialsSaved = true
-            } catch {
-              item.credentialsSaved = false
-              item.message = '授权成功，但 2FA 信息保存失败，请在重新授权中补录'
-            }
-          }
-          item.status = 'succeeded'
-          erase(item.credentials)
-        } catch (error) {
-          if (!job.cancelled && this.onCredentialFailure) {
-            try { await this.onCredentialFailure({ targetAccountId: job.targetAccountId, cookie: job.cookie, targetAccountUpdatedAt: runInput.targetAccountUpdatedAt, error }) } catch {}
-          }
-          item.status = job.cancelled ? 'cancelled' : 'failed'
-          item.message = job.cancelled ? '已取消' : error instanceof PublicError ? error.message : '登录失败，请重试或使用单账号授权'
-        } finally {
-          item.controls = undefined
-        }
+      const queued = job.items.filter(item => item.status === 'queued')
+      let next = 0
+      const worker = async () => {
+        while (!job.cancelled && next < queued.length) await this.#runItem(job, queued[next++])
       }
+      await Promise.all(Array.from({ length: Math.min(job.authorizationConcurrency, queued.length) }, worker))
     })().finally(() => {
       job.running = false
+      if (job.targetAccountId) this.targetLocks.delete(job.targetAccountId)
       job.cookie = ''
       if (job.cancelled) job.items.forEach(i => erase(i.credentials))
       if (job.removed) this.#jobs.delete(job.id)
     })
   }
 
+  async #runItem(job, item) {
+    item.abort = new AbortController()
+    item.timedOut = false
+    item.commitStarted = false
+    item.done = false
+    let release
+    let runInput
+    let rejectAborted
+    let browserCleanup
+    const stopTimer = () => clearTimeout(item.inactivityTimer)
+    const activity = () => {
+      if (item.done || item.commitStarted || item.abort.signal.aborted) return
+      stopTimer()
+      item.inactivityTimer = setTimeout(() => {
+        item.timedOut = true
+        item.controls = undefined
+        item.abort.abort(new PublicError(408, '长时间无操作，已跳过此账号'))
+      }, job.inactivityTimeoutSeconds * 1000)
+      item.inactivityTimer.unref?.()
+    }
+    const update = (status, controls) => {
+      if (item.done || item.abort.signal.aborted || (item.commitStarted && status !== 'importing')) return
+      const changed = status !== item.status
+      item.status = status
+      item.controls = controls ? {
+        screen: () => controls.screen(),
+        input: value => {
+          if (item.done || item.status !== 'waiting' || item.abort.signal.aborted)
+            throw new PublicError(409, '任务已结束')
+          const result = controls.input(value)
+          activity()
+          return result
+        },
+      } : undefined
+      if (status === 'importing') {
+        item.commitStarted = true
+        stopTimer()
+      } else if (changed) activity()
+    }
+    try {
+      const acquired = this.limiter.acquire(item.abort.signal)
+      release = typeof acquired === 'function' ? acquired : await acquired
+      item.abort.signal.throwIfAborted()
+      item.attempts++
+      item.message = undefined
+      update('starting')
+      const aborted = new Promise((_resolve, reject) => {
+        rejectAborted = () => reject(item.abort.signal.reason)
+        item.abort.signal.addEventListener('abort', rejectAborted, { once: true })
+      })
+      runInput = {
+        credentials: item.credentials, settings: job.settings, cookie: job.cookie,
+        targetAccountId: job.targetAccountId,
+        proxy: job.proxy, outboundProxyId: job.outboundProxyId, signal: item.abort.signal, update,
+        waitForCleanup: promise => { browserCleanup = Promise.resolve(promise).catch(() => {}) },
+      }
+      const result = await Promise.race([this.run(runInput), aborted])
+      item.accountId = result.accountId
+      update('importing')
+      if (this.persist) {
+        // OAuth 已经提交，保存失败只能提示补录，不能将账号标为可重试导入。
+        try {
+          await this.persist({ credentials: item.credentials, accountId: result.accountId, cookie: job.cookie })
+          item.credentialsSaved = true
+        } catch {
+          item.credentialsSaved = false
+          item.message = '授权成功，但 2FA 信息保存失败，请在重新授权中补录'
+        }
+      }
+      item.status = 'succeeded'
+      erase(item.credentials)
+    } catch (error) {
+      stopTimer()
+      item.controls = undefined
+      if (!job.cancelled && !item.timedOut && this.onCredentialFailure && runInput) {
+        try { await this.onCredentialFailure({ targetAccountId: job.targetAccountId, cookie: job.cookie, targetAccountUpdatedAt: runInput.targetAccountUpdatedAt, error }) } catch {}
+      }
+      item.status = item.timedOut ? 'skipped' : job.cancelled && !item.commitStarted ? 'cancelled' : 'failed'
+      item.message = item.timedOut ? '长时间无操作，已跳过此账号' : item.status === 'cancelled' ? '已取消'
+        : error instanceof PublicError ? error.message : item.commitStarted ? '授权提交结果未确认，请刷新账号状态后检查，不能重复导入' : '登录失败，请重试或使用单账号授权'
+      if (item.timedOut || item.commitStarted) erase(item.credentials)
+    } finally {
+      item.done = true
+      stopTimer()
+      if (rejectAborted) item.abort.signal.removeEventListener('abort', rejectAborted)
+      item.controls = undefined
+      await browserCleanup
+      release?.()
+    }
+  }
+
   retry(id, owner, cookie) {
     const job = this.#owned(id, owner)
     if (job.running || job.cancelled) throw new PublicError(409, '当前任务状态不支持重试')
-    const failed = job.items.filter(i => i.status === 'failed' && i.credentials.password && i.attempts < 3)
+    const failed = job.items.filter(i => i.status === 'failed' && !i.commitStarted && i.credentials.password && i.attempts < 3)
     if (!failed.length) throw new PublicError(409, '没有可重试的账号（每个账号最多 3 次）')
     this.assertTargetIdle(job.targetAccountId)
     if ([...this.#jobs.values()].some(j => j.owner === owner && j.running))
@@ -182,7 +302,7 @@ export class Jobs {
     job.cancelled = true
     job.abort.abort()
     job.items.forEach(item => {
-      if (item.status !== 'importing') erase(item.credentials)
+      if (item.status !== 'importing') { item.abort?.abort(); erase(item.credentials) }
       if (item.status === 'queued') { item.status = 'cancelled'; item.message = '已取消' }
     })
     return this.read(id, owner)
@@ -196,7 +316,7 @@ export class Jobs {
   }
 
   assertTargetIdle(accountId) {
-    if (accountId && [...this.#jobs.values()].some(job => job.targetAccountId === accountId && job.running))
+    if (accountId && this.targetLocks.has(accountId))
       throw new PublicError(409, '此账号正在重新授权，请等待任务结束')
   }
 
