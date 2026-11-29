@@ -56,5 +56,5 @@
 ## 验证
 
 Worker 执行 `npm test`；前端执行 `npm run lint` 与 `npm run build`。
-构建前端后，在 Worker 目录执行 `node --test test/ui.e2e.mjs` 检查桌面及窄屏。
+构建前端后，在 Worker 目录执行 `node --test test/plugin-ui.e2e.mjs` 检查插件交互、桌面及窄屏。
 测试全部使用虚构凭据，模拟 OAuth 通过不等同于真实 OpenAI 账号可用。
