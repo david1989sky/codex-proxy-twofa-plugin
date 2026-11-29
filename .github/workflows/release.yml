@@ -34,7 +34,7 @@ jobs:
       - run: npm --prefix worker ci --ignore-scripts --no-audit --no-fund
       - run: npx --prefix worker playwright install --with-deps chromium
       - run: npm --prefix worker test
-      - run: node --test worker/test/plugin-ui.e2e.mjs
+      - run: node --test worker/test/plugin-ui.e2e.mjs worker/test/clipboard.e2e.mjs
       - run: cargo +1.99.1 fmt --manifest-path backend/Cargo.toml -- --check
       - run: cargo +1.99.1 clippy --manifest-path backend/Cargo.toml --all-targets --all-features --locked -- -D warnings
       - run: cargo +1.99.1 test --manifest-path backend/Cargo.toml --locked

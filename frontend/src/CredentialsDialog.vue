@@ -3,6 +3,7 @@ import type { AccountCredentials, SavedTwoFaAccount } from './api/modules/twofa'
 import { Check, Copy, Eye, EyeOff, LoaderCircle, X } from '@lucide/vue'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
 import { viewTwoFaCredentials } from './api/modules/twofa'
+import { copyText } from './clipboard.mjs'
 
 const props = defineProps<{ account: SavedTwoFaAccount }>()
 const emit = defineEmits<{ close: [] }>()
@@ -72,7 +73,7 @@ async function copy(key: keyof AccountCredentials) {
   if (typeof value !== 'string' || !value)
     return
   try {
-    await navigator.clipboard.writeText(value)
+    await copyText(value)
     if (!active)
       return
     copied.value = key
