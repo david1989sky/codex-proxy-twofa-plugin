@@ -22,7 +22,7 @@ jobs:
           node-version: 24
           cache: pnpm
           cache-dependency-path: frontend/pnpm-lock.yaml
-      - uses: dtolnay/rust-toolchain@1.97.0
+      - uses: dtolnay/rust-toolchain@1.99.1
         with:
           targets: x86_64-unknown-linux-gnu
           components: rustfmt, clippy
@@ -35,9 +35,9 @@ jobs:
       - run: npx --prefix worker playwright install --with-deps chromium
       - run: npm --prefix worker test
       - run: node --test worker/test/plugin-ui.e2e.mjs
-      - run: cargo +1.97.0 fmt --manifest-path backend/Cargo.toml -- --check
-      - run: cargo +1.97.0 clippy --manifest-path backend/Cargo.toml --all-targets --all-features --locked -- -D warnings
-      - run: cargo +1.97.0 test --manifest-path backend/Cargo.toml --locked
+      - run: cargo +1.99.1 fmt --manifest-path backend/Cargo.toml -- --check
+      - run: cargo +1.99.1 clippy --manifest-path backend/Cargo.toml --all-targets --all-features --locked -- -D warnings
+      - run: cargo +1.99.1 test --manifest-path backend/Cargo.toml --locked
 
   publish:
     needs: verify
@@ -52,7 +52,7 @@ jobs:
           node-version: 24
           cache: pnpm
           cache-dependency-path: frontend/pnpm-lock.yaml
-      - uses: dtolnay/rust-toolchain@1.97.0
+      - uses: dtolnay/rust-toolchain@1.99.1
         with:
           targets: x86_64-unknown-linux-gnu
           components: rustfmt, clippy
@@ -67,7 +67,7 @@ jobs:
           context: worker
           push: true
           tags: ghcr.io/david1989sky/codex-proxy-twofa-worker:${{ github.ref_name }}
-      - run: cargo +1.97.0 install --locked --git https://github.com/zyycn/codex-proxy-rs.git --rev 70d1557b55aed871d66dee5db82c2254990d06a6 codex-proxy-plugin-cli --root .tools
+      - run: cargo +1.99.1 install --locked --git https://github.com/zyycn/codex-proxy-rs.git --rev 91d3b8cad88683aeaee161d6df455b03be48d0cd codex-proxy-plugin-cli --root .tools
       - run: pnpm --dir frontend install --frozen-lockfile
       - run: WORKER_IMAGE=ghcr.io/david1989sky/codex-proxy-twofa-worker:${{ github.ref_name }} WORKER_IMAGE_DIGEST=${{ steps.worker.outputs.digest }} PLUGIN_CLI=$PWD/.tools/bin/cpr-plugin bash scripts/package.sh
       - run: |

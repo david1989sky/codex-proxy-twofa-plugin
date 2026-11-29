@@ -4,6 +4,7 @@ set -euo pipefail
 ROOT="$(cd -- "$(dirname -- "$0")/.." && pwd)"
 TARGET="${1:-x86_64-unknown-linux-gnu}"
 PLUGIN_CLI="${PLUGIN_CLI:-cpr-plugin}"
+BUILD_TARGET_DIR="${CARGO_TARGET_DIR:-$ROOT/backend/target}"
 VERSION="$(node -e "process.stdout.write(JSON.parse(require('fs').readFileSync(process.argv[1])).version)" "$ROOT/plugin.json")"
 
 "$ROOT/scripts/build-linux-x64.sh" "$TARGET"
@@ -12,7 +13,7 @@ rm -rf "$ROOT/dist"
 mkdir -p "$ROOT/dist"
 "$PLUGIN_CLI" package \
   --manifest "$ROOT/plugin.json" \
-  --binary "$ROOT/backend/target/$TARGET/release/codex-proxy-twofa-plugin" \
+  --binary "$BUILD_TARGET_DIR/$TARGET/release/codex-proxy-twofa-plugin" \
   --target "$TARGET" \
   --resource-map web=frontend/dist \
   --output-dir "$ROOT/dist"
