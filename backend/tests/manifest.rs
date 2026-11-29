@@ -16,7 +16,7 @@ fn author_manifest_declares_management_and_private_state() {
         manifest.plugin_id().expect("derived plugin id"),
         "david1989sky.codex-proxy-twofa"
     );
-    assert_eq!(manifest.version.to_string(), "0.1.16");
+    assert_eq!(manifest.version.to_string(), "0.1.17");
     assert_eq!(
         manifest.engines.codex_proxy_rs.to_string(),
         ">=3.58.0, <4.0.0"
